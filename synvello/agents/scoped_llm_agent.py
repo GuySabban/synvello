@@ -137,10 +137,28 @@ class ScopedToolAgentBackend(AgentBackend):
                 )
 
             await on_progress(f"Step {step}/{self.max_steps}: reasoning", None)
+            constraints_before_call = len(task.constraints)
             raw_reply = await self.llm.chat_complete(messages, temperature=0.1, max_tokens=384)
 
             if cancel_event.is_set() or task.revision != expected_revision:
                 raise asyncio.CancelledError(f"Task {task.task_id} cancelled/superseded after LLM step {step}")
+
+            # If user steered live while the LLM call was in flight, re-prompt with the new constraints
+            if len(task.constraints) > constraints_before_call:
+                new_constraints = task.constraints[constraints_before_call:]
+                seen_constraints = len(task.constraints)
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "LIVE CONSTRAINT UPDATE FROM USER (arrived during reasoning): "
+                            + "; ".join(new_constraints)
+                            + f". Current permission mode: {task.permissions.mode.value}. "
+                            + "Re-evaluate with these constraints before concluding."
+                        ),
+                    }
+                )
+                continue
 
             parsed = _extract_json_object(raw_reply)
             if parsed is None:

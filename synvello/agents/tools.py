@@ -59,7 +59,8 @@ class ScopedToolExecutor:
                 raw = await asyncio.to_thread(self._read_file, decision.resolved_path, max_lines)
             elif tool_name == "search":
                 query = str(args.get("query", ""))
-                raw = await asyncio.to_thread(self._search, decision.resolved_path, query)
+                task_root = Path(task.permissions.workspace_root).resolve()
+                raw = await asyncio.to_thread(self._search, decision.resolved_path, query, task_root)
             elif tool_name == "write_file":
                 content = str(args.get("content", ""))
                 raw = await asyncio.to_thread(self._write_file, decision.resolved_path, content)
@@ -115,8 +116,7 @@ class ScopedToolExecutor:
         suffix = f"\n... ({len(lines) - len(clipped)} more lines)" if len(lines) > len(clipped) else ""
         return "\n".join(f"{i + 1}: {line}" for i, line in enumerate(clipped)) + suffix
 
-    @staticmethod
-    def _search(root: Path | None, query: str) -> str:
+    def _search(self, root: Path | None, query: str, task_root: Path) -> str:
         if root is None or not root.exists():
             return "Search root not found."
         if not query.strip():
@@ -125,6 +125,9 @@ class ScopedToolExecutor:
         hits: list[str] = []
         files = [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file())
         for path in files[:200]:
+            # Re-verify symlink targets stay inside the authorized workspace
+            if not self.permissions.validate_workspace_path(path, task_root=task_root).allowed:
+                continue
             try:
                 content = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -158,7 +161,12 @@ class ScopedToolExecutor:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=15.0)
         except asyncio.TimeoutError:
             proc.kill()
+            await proc.wait()
             return "Command timed out after 15s."
+        except asyncio.CancelledError:
+            proc.kill()
+            await proc.wait()
+            raise
         out = stdout.decode("utf-8", errors="replace")[:3000]
         err = stderr.decode("utf-8", errors="replace")[:1500]
         return f"exit_code={proc.returncode}\nstdout:\n{out}\nstderr:\n{err}".strip()

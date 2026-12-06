@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,6 +44,7 @@ DANGEROUS_COMMAND_TOKENS = (
 # Patterns for scrubbing secrets before any tool output reaches a model
 SECRET_PATTERNS = [
     re.compile(r"(?i)(api[_-]?key|secret|token|password|passwd|authorization)\s*[:=]\s*['\"]?([A-Za-z0-9_\-\.]{8,})['\"]?"),
+    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-+/=]{12,}"),
     re.compile(r"\b(sk-[A-Za-z0-9]{16,}|hf_[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,})\b"),
 ]
 
@@ -251,9 +253,24 @@ class PermissionEngine:
                         reason=reason,
                     )
                     return AuthorizationDecision(allowed=False, reason=reason)
-                first_bin = cmd.split()[0]
-                if first_bin not in perms.command_allowlist or any(
-                    tok in cmd for tok in DANGEROUS_COMMAND_TOKENS
+                try:
+                    argv = shlex.split(cmd)
+                except ValueError:
+                    argv = []
+                first_bin = argv[0] if argv else ""
+                cmd_args = argv[1:] if len(argv) > 1 else []
+                unsafe_arg = any(
+                    arg in {"-c", "-e"}
+                    or ".." in Path(arg).parts
+                    or arg.startswith("~")
+                    or (arg.startswith("/") and not self.validate_workspace_path(arg, task_root=task_root).allowed)
+                    for arg in cmd_args
+                )
+                if (
+                    not first_bin
+                    or first_bin not in perms.command_allowlist
+                    or any(tok in cmd for tok in DANGEROUS_COMMAND_TOKENS)
+                    or unsafe_arg
                 ):
                     reason = f"Command '{cmd}' rejected by allowlist/safety filter"
                     self._record_audit(
