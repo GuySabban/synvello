@@ -9,6 +9,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
@@ -143,16 +144,22 @@ def create_app(config: SynvelloConfig | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.post("/api/tasks/{task_id}/approve")
-    async def approve_task(task_id: str) -> dict[str, Any]:
+    async def approve_task(task_id: str, session_id: str) -> dict[str, Any]:
         try:
+            existing = state.runtime.get_task(task_id)
+            if existing.session_id != session_id:
+                raise HTTPException(status_code=403, detail="Task belongs to another session")
             task = await state.runtime.approve_task(task_id)
             return {"task": task.model_dump()}
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.post("/api/tasks/{task_id}/steer")
-    async def steer_task(task_id: str, req: SteerRequest) -> dict[str, Any]:
+    async def steer_task(task_id: str, session_id: str, req: SteerRequest) -> dict[str, Any]:
         try:
+            existing = state.runtime.get_task(task_id)
+            if existing.session_id != session_id:
+                raise HTTPException(status_code=403, detail="Task belongs to another session")
             ok, msg = await state.runtime.steer_task(
                 task_id,
                 req.instructions,
@@ -164,8 +171,11 @@ def create_app(config: SynvelloConfig | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.post("/api/tasks/{task_id}/cancel")
-    async def cancel_task(task_id: str) -> dict[str, Any]:
+    async def cancel_task(task_id: str, session_id: str) -> dict[str, Any]:
         try:
+            existing = state.runtime.get_task(task_id)
+            if existing.session_id != session_id:
+                raise HTTPException(status_code=403, detail="Task belongs to another session")
             ok, ack_ms = await state.runtime.cancel_task(task_id)
             return {"cancelled": ok, "cancel_ack_ms": round(ack_ms, 3)}
         except KeyError as exc:
@@ -175,11 +185,25 @@ def create_app(config: SynvelloConfig | None = None) -> FastAPI:
     async def audit_log(session_id: str | None = None, limit: int = 50) -> dict[str, Any]:
         entries = await state.memory.list_audit(session_id=session_id, limit=limit)
         if not entries:
-            entries = [e.model_dump() for e in state.permissions.audit_log[-limit:]][::-1]
+            raw_entries = state.permissions.audit_log
+            if session_id is not None:
+                raw_entries = [e for e in raw_entries if e.session_id == session_id]
+            entries = [e.model_dump() for e in raw_entries[-limit:]][::-1]
         return {"entries": entries}
 
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:
+        origin = ws.headers.get("origin")
+        if origin:
+            parsed_origin = urlparse(origin)
+            host_header = (ws.headers.get("host") or "").split(":")[0].lower()
+            origin_host = (parsed_origin.hostname or "").lower()
+            allowed_hosts = {"127.0.0.1", "localhost", "::1"}
+            if host_header:
+                allowed_hosts.add(host_header)
+            if origin_host not in allowed_hosts:
+                await ws.close(code=1008, reason="Cross-origin WebSocket rejected")
+                return
         await ws.accept()
         ctx = await state.runtime.create_session()
         sid = ctx.session_id
@@ -188,6 +212,7 @@ def create_app(config: SynvelloConfig | None = None) -> FastAPI:
         tts_cancel_events: dict[int, asyncio.Event] = {}
         vad = EnergyVAD(sample_rate=16000)
         pcm_buffer = bytearray()
+        max_pcm_buffer_bytes = 16000 * 2 * 30  # 30s cap at 16 kHz PCM16
         speech_enabled = cfg.speech_enabled
 
         async def ws_send(payload: dict[str, Any]) -> None:
@@ -320,7 +345,11 @@ def create_app(config: SynvelloConfig | None = None) -> FastAPI:
                         pcm_buffer.clear()
                         await state.runtime.set_user_speaking(sid, True)
                     if vad.in_speech or started:
-                        pcm_buffer.extend(pcm_bytes)
+                        remaining = max_pcm_buffer_bytes - len(pcm_buffer)
+                        if remaining > 0:
+                            pcm_buffer.extend(pcm_bytes[:remaining])
+                        if len(pcm_buffer) >= max_pcm_buffer_bytes:
+                            ended = True
                     if ended and pcm_buffer:
                         raw = bytes(pcm_buffer)
                         pcm_buffer.clear()
@@ -356,19 +385,41 @@ def create_app(config: SynvelloConfig | None = None) -> FastAPI:
                             }
                         )
 
-                elif mtype == "task.steer":
-                    await state.runtime.steer_task(
-                        str(msg["task_id"]),
-                        str(msg.get("instructions", "")),
-                        downgrade_read_only=bool(msg.get("downgrade_read_only", False)),
-                        restart=bool(msg.get("restart", False)),
-                    )
-
-                elif mtype == "task.cancel":
-                    await state.runtime.cancel_task(str(msg["task_id"]))
-
-                elif mtype == "task.approve":
-                    await state.runtime.approve_task(str(msg["task_id"]))
+                elif mtype in {"task.steer", "task.cancel", "task.approve"}:
+                    target_id = str(msg.get("task_id", ""))
+                    try:
+                        target_task = state.runtime.get_task(target_id)
+                    except KeyError:
+                        await ws_send(
+                            {
+                                "type": EventType.RUNTIME_ERROR.value,
+                                "session_id": sid,
+                                "conversation_epoch": ctx.conversation_epoch,
+                                "payload": {"source": mtype, "error": f"Unknown task: {target_id}"},
+                            }
+                        )
+                        continue
+                    if target_task.session_id != sid:
+                        await ws_send(
+                            {
+                                "type": EventType.PERMISSION_DENIED.value,
+                                "session_id": sid,
+                                "conversation_epoch": ctx.conversation_epoch,
+                                "payload": {"reason": "Cannot control a task belonging to another session"},
+                            }
+                        )
+                        continue
+                    if mtype == "task.steer":
+                        await state.runtime.steer_task(
+                            target_id,
+                            str(msg.get("instructions", "")),
+                            downgrade_read_only=bool(msg.get("downgrade_read_only", False)),
+                            restart=bool(msg.get("restart", False)),
+                        )
+                    elif mtype == "task.cancel":
+                        await state.runtime.cancel_task(target_id)
+                    elif mtype == "task.approve":
+                        await state.runtime.approve_task(target_id)
 
                 elif mtype == "runtime.emergency_stop":
                     for ev in tts_cancel_events.values():
