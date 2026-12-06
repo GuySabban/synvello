@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "synvello"
+version = "0.1.0"
+description = "Intelligence without turns — open-source real-time conversational interface for asynchronous AI agents."
+readme = "README.md"
+license = {text = "Apache-2.0"}
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.115.0,<1.0",
+    "uvicorn[standard]>=0.32.0,<1.0",
+    "websockets>=13.0,<16.0",
+    "pydantic>=2.9.0,<3.0",
+    "httpx>=0.27.0,<1.0",
+    "aiosqlite>=0.20.0,<1.0",
+    "numpy>=1.26.0,<3.0",
+    "soundfile>=0.12.1,<1.0",
+    "scipy>=1.13.0,<2.0",
+    "python-dotenv>=1.0.1,<2.0",
+    "huggingface-hub>=0.26.0,<2.0",
+]
+
+[project.optional-dependencies]
+speech = [
+    "faster-whisper>=1.1.0,<2.0",
+    "piper-tts>=1.2.0,<2.0",
+]
+dev = [
+    "pytest>=8.3.0,<9.0",
+    "pytest-asyncio>=0.24.0,<1.0",
+    "playwright>=1.48.0,<2.0",
+    "ruff>=0.8.0,<1.0",
+]
+
+[project.scripts]
+synvello-server = "synvello.server.app:main"
+synvello-cli = "synvello.server.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["synvello*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
