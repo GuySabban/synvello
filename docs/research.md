@@ -38,7 +38,8 @@ All MoshiRAG answers below were verified directly from `kyutai-labs/moshi-rag` s
 
 ### 1.6 Cancellation and steering
 - **Upstream cancellation [E2]:** `RAGManager.cancel_pending()` (`rag_manager.py:165-168`) cancels the asyncio task if a new trigger or reset occurs, and `_reset_callback` clears `pending_streaming_sums[b]`.
-- **User-initiated steering / cancellation of long tasks [E3]:** Not present in MoshiRAG. Must be owned by an external runtime (Synvello) with task IDs and revision numbers, which cancels/steers the background agent and refuses to inject embeddings from superseded revisions.
+- **Pending conditioning vs. KV-cache state [E2/E3]:** Clearing `pending_streaming_sums[b]` only prevents *not-yet-consumed* conditioning frames from entering future `forward_text` steps. Once conditioning frames have already been summed into `input_` (`lm.py:410`) and absorbed into the temporal transformer's rolling KV cache, cancellation **cannot undo** that previously injected information without a KV-cache rollback/truncation or session reset.
+- **User-initiated steering / cancellation of long tasks [E3]:** Not present in MoshiRAG. Must be owned by an external runtime (Synvello) with task IDs and revision numbers, which cancels/steers the background agent and refuses to inject embeddings from superseded revisions (and issues explicit corrective context if superseded information was already surfaced).
 
 ### 1.7 Inference-only changes vs. retraining / fine-tuning
 | Capability | Inference-only (external runtime + `streaming_sum`) | Requires fine-tuning / retraining |
@@ -84,28 +85,33 @@ All MoshiRAG answers below were verified directly from `kyutai-labs/moshi-rag` s
 
 ---
 
-## 4. Cascaded Speech & Local LLM Stack Selection (T4 16 GB, Ungated, Apache-2.0 Compatible)
+## 4. Cascaded Speech & Local LLM Stack Selection (T4 16 GB, Ungated, Apache-2.0 / MIT Compatible)
 
-To fit **STT + LLM + TTS** comfortably inside 16 GB VRAM on the T4 (compute capability 7.5, FP16/INT8/INT4, no BF16) with low latency and zero gated weights:
+To fit **STT + LLM + TTS** comfortably inside 15.3 GiB VRAM on the T4 (compute capability 7.5, FP16/INT8/INT4, no native BF16 Tensor Cores) with low latency and zero gated weights:
 
 1. **LLM Server (Separate Process, OpenAI-compatible HTTP API):**
-   - `llama-cpp-python` / `llama.cpp` (`llama-server`) or `vLLM` (check T4 cc 7.5 support). `llama.cpp` CUDA with Q4_K_M GGUF has rock-solid Turing (sm_75) support, tiny memory overhead, and fast streaming tokens/sec on T4.
-   - Model candidate: **Qwen2.5-3B-Instruct (Q4_K_M GGUF, ~2.0 GB VRAM)** or **Qwen2.5-7B-Instruct (Q4_K_M GGUF, ~4.7 GB VRAM)** — Apache 2.0 license, ungated on Hugging Face, strong tool calling & concise conversational style!
-   - Separate logical sessions: Foreground conversational prompt + concise task summaries vs. Background agent tool-loop session (never sharing raw traces).
-   - Configurable via `SYNVELLO_LLM_BASE_URL`, `SYNVELLO_LLM_API_KEY`, `SYNVELLO_LLM_MODEL` (plus optional separate `REASONING_API_*` for remote reasoning later).
+   - `llama-cpp-python[server]` CUDA (`cu124`) with Q4_K_M GGUF has native Turing (sm_75) support and runs as a separate HTTP process (`SYNVELLO_LLM_BASE_URL`), so remote reasoning APIs are a drop-in URL change.
+   - **Primary model:** **Qwen2.5-7B-Instruct (Q4_K_M GGUF)** — **Apache 2.0** license, ungated, strong structured JSON/tool-calling reliability, ~4.7 GB VRAM *(estimate — measured in `docs/hardware-benchmarks.md` once loaded)*.
+   - **Permissively licensed small instruct alternatives noted (brief evaluation):**
+     - `Qwen/Qwen3-4B` (Apache 2.0, ungated; strong reasoning/tool calling, ~2.7 GB Q4_K_M *estimate*; thinking-mode tags must be disabled for low-latency voice turns).
+     - `microsoft/Phi-4-mini-instruct` (MIT, 3.8B, ungated; ~2.5 GB Q4_K_M *estimate*; fast conversational latency, slightly weaker strict JSON tool formatting than Qwen2.5-7B).
+     - `Qwen/Qwen2.5-3B-Instruct` (**Qwen Research License**, NOT Apache 2.0 — excluded from default stack to maintain Apache-2.0 compatibility).
+   - Separate logical sessions: Foreground conversational prompt + concise task summaries vs. Background agent tool-loop session (never sharing raw traces). Foreground latency will be benchmarked both idle and under active background GPU contention.
 2. **Streaming Speech-to-Text (STT) + VAD:**
-   - **Silero VAD** (MIT, CPU, <1 ms/frame) for voice activity detection and fast barge-in trigger (<200 ms interruption-to-silence).
-   - **faster-whisper** (`base.en` or `small.en`, MIT, CTranslate2 FP16/INT8 on CUDA or CPU; ~0.5–1.0 GB VRAM on T4, RTF << 0.2).
+   - **Energy/RMS VAD** (CPU, <0.1 ms/frame *estimate*) for low-latency speech endpointing and barge-in detection (<200 ms target).
+   - **faster-whisper** (`base.en`, MIT, CTranslate2 FP16 on CUDA or INT8 on CPU; ~0.5–1.0 GB VRAM *estimate*). Note: `faster-whisper` natively transcribes finite audio segments rather than true frame-by-frame streaming ASR; Synvello distinguishes **buffered utterance transcription** (VAD end-of-speech -> transcribe full utterance) from **windowed incremental transcription** (periodic partial-transcript updates on rolling audio buffers).
 3. **Streaming Text-to-Speech (TTS):**
-   - **Kokoro-82M** (Apache 2.0, ungated, ~82M params, <0.4 GB VRAM, very natural voice, fast sentence-chunk streaming) or **Piper TTS** (MIT, ONNX, CPU/GPU, ultra-low latency ~30-50 ms). We will benchmark on the T4 once PyTorch/CUDA is verified.
+   - **Piper TTS** (`en_US-lessac-medium`, MIT, ONNX Runtime, CPU, ~60 MB RAM *estimate*, sentence-chunk streaming with per-generation cancellation).
 
-### License Summary (Preliminary — verify exact versions on install)
+### License Summary (Verified against upstream model cards / repos)
 | Component | License | Commercial / Redistributable | Weights Committed? |
 | --- | --- | --- | --- |
 | Synvello runtime & UI | Apache 2.0 | Yes | N/A |
-| Qwen2.5-Instruct (3B/7B) | Apache 2.0 | Yes (ungated) | No (downloaded at runtime) |
-| faster-whisper / Whisper | MIT | Yes | No |
-| Silero VAD | MIT | Yes | No |
-| Kokoro-82M / Piper | Apache 2.0 / MIT | Yes | No |
+| `Qwen/Qwen2.5-7B-Instruct` (default) | Apache 2.0 | Yes (ungated) | No (downloaded at runtime) |
+| `Qwen/Qwen3-4B` (alternative) | Apache 2.0 | Yes (ungated) | No |
+| `microsoft/Phi-4-mini-instruct` (alternative) | MIT | Yes (ungated) | No |
+| `Qwen/Qwen2.5-3B-Instruct` (excluded) | **Qwen Research License** | Restricted (non-Apache) | No |
+| `faster-whisper` / Whisper | MIT | Yes | No |
+| `piper-tts` / `en_US-lessac-medium` | MIT | Yes | No |
 | Moshi / MoshiRAG (Phase 7 spike) | Code MIT/Apache; Weights CC-BY 4.0 | Attribution required | No |
-| PersonaPlex (not run without HF_TOKEN) | Code MIT; Weights NVIDIA Open Model | Gated | No |
+| PersonaPlex (not run without `HF_TOKEN`) | Code MIT; Weights NVIDIA Open Model | Gated | No |

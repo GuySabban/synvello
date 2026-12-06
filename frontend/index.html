@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Synvello — Intelligence without turns</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>Synvello</h1>
+      <span class="tagline">Intelligence without turns</span>
+      <span id="engineBadge" class="badge badge-warn">cascaded approximation, not native full-duplex</span>
+    </div>
+    <div class="controls">
+      <span id="connStatus" class="status-pill disconnected">Disconnected</span>
+      <button id="btnConnect" class="btn btn-primary">Connect</button>
+      <button id="btnDisconnect" class="btn" disabled>Disconnect</button>
+      <button id="btnEmergencyStop" class="btn btn-danger">Emergency Stop</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="panel conversation-panel">
+      <div class="panel-header">
+        <h2>Conversation</h2>
+        <div class="indicators">
+          <span id="indListening" class="ind">Listening: off</span>
+          <span id="indSpeaking" class="ind">Speaking: idle</span>
+          <label class="toggle">
+            <input type="checkbox" id="chkSpeech" checked /> Speech TTS
+          </label>
+        </div>
+      </div>
+
+      <div id="transcript" class="transcript" aria-live="polite"></div>
+
+      <div class="composer">
+        <div class="composer-row">
+          <select id="fixtureSelect" title="Authorized demo fixture workspace"></select>
+          <button id="btnMic" class="btn" disabled>Start Mic</button>
+          <button id="btnInterrupt" class="btn btn-warn" disabled>Interrupt / Barge-in</button>
+          <label class="btn file-btn">
+            Send WAV
+            <input type="file" id="wavUpload" accept=".wav,audio/wav" hidden />
+          </label>
+        </div>
+        <div class="composer-row">
+          <input
+            id="textInput"
+            type="text"
+            placeholder="Talk or type... e.g. 'Can you open my project and find out why the application isn't starting?'"
+            disabled
+          />
+          <button id="btnSend" class="btn btn-primary" disabled>Send</button>
+        </div>
+      </div>
+    </section>
+
+    <aside class="sidebar">
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Background Tasks</h2>
+          <button id="btnDelegateWrite" class="btn btn-sm" disabled title="Test explicit write-approval gate">
+            + Test Write Approval
+          </button>
+        </div>
+        <div id="approvalBanner" class="approval-box hidden"></div>
+        <div id="taskList" class="task-list">
+          <div class="muted">No background tasks yet.</div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Diagnostics &amp; Model Status</h2>
+          <button id="btnRefreshHealth" class="btn btn-sm">Refresh</button>
+        </div>
+        <pre id="diagnosticsBox" class="diag-box">Connecting...</pre>
+      </section>
+
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Permission Audit Log</h2>
+        </div>
+        <div id="auditLog" class="audit-log">
+          <div class="muted">No tool calls recorded yet.</div>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,86 @@
+"""Integration tests for FastAPI HTTP endpoints, browser UI serving, and WebSocket protocol."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from synvello.config import SynvelloConfig
+from synvello.server.app import create_app
+
+
+def test_http_health_and_frontend_served(tmp_path: Path) -> None:
+    fixtures_root = tmp_path / "workspace"
+    fixtures_root.mkdir()
+    (fixtures_root / "sample_app").mkdir()
+    cfg = SynvelloConfig(
+        workspace_root=fixtures_root,
+        db_path=tmp_path / "synvello.db",
+    )
+    app = create_app(cfg)
+    with TestClient(app) as client:
+        resp_root = client.get("/")
+        assert resp_root.status_code == 200
+        assert "Synvello" in resp_root.text
+        assert "cascaded approximation" in resp_root.text
+
+        resp_health = client.get("/api/health")
+        assert resp_health.status_code == 200
+        data = resp_health.json()
+        assert data["capabilities"]["native_full_duplex_speech"] is False
+        assert data["capabilities"]["simulated_cascaded_duplex"] is True
+
+        resp_tasks = client.get("/api/tasks")
+        assert resp_tasks.status_code == 200
+        assert resp_tasks.json()["tasks"] == []
+
+        resp_audit = client.get("/api/audit")
+        assert resp_audit.status_code == 200
+
+
+def test_websocket_lifecycle_delegate_cancel_and_emergency_stop(tmp_path: Path) -> None:
+    fixtures_root = tmp_path / "workspace"
+    project = fixtures_root / "demo_proj"
+    project.mkdir(parents=True)
+    cfg = SynvelloConfig(
+        workspace_root=fixtures_root,
+        db_path=tmp_path / "synvello.db",
+    )
+    app = create_app(cfg)
+    with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+        ready = ws.receive_json()
+        assert ready["type"] == "session.ready"
+        assert ready["payload"]["capabilities"]["native_full_duplex_speech"] is False
+
+        # Delegate a write task -> must require approval first
+        ws.send_json(
+            {
+                "type": "task.delegate",
+                "goal": "Prepare a fix",
+                "workspace_path": str(project),
+                "mode": "read_write",
+                "allow_write_file": True,
+            }
+        )
+        seen_types = []
+        task_id = None
+        for _ in range(5):
+            ev = ws.receive_json()
+            seen_types.append(ev["type"])
+            if ev.get("task_id"):
+                task_id = ev["task_id"]
+            if ev["type"] == "task.approval_required":
+                break
+        assert "task.approval_required" in seen_types
+        assert task_id is not None
+
+        # Cancel the awaiting task
+        ws.send_json({"type": "task.cancel", "task_id": task_id})
+        ev_cancel = ws.receive_json()
+        assert ev_cancel["type"] == "task.cancelled"
+
+        # Emergency stop emits interrupt (to flush playback) then emergency_stop
+        ws.send_json({"type": "runtime.emergency_stop"})
+        stop_types = [ws.receive_json()["type"], ws.receive_json()["type"]]
+        assert "runtime.emergency_stop" in stop_types

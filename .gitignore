@@ -41,6 +41,7 @@ hf_cache/
 runs/
 logs/
 *.log
+examples/fixtures/
 
 # Editors and OS
 .vscode/
