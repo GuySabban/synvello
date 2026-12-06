@@ -19,6 +19,27 @@ def _env_nonempty(*keys: str, default: str) -> str:
     return default
 
 
+def _default_background_llm() -> LLMProviderConfig:
+    fg_url = _env_nonempty("SYNVELLO_LLM_BASE_URL", default="http://127.0.0.1:8765/v1")
+    bg_url = _env_nonempty(
+        "SYNVELLO_BG_LLM_BASE_URL",
+        "REASONING_API_BASE",
+        "SYNVELLO_LLM_BASE_URL",
+        default="http://127.0.0.1:8765/v1",
+    )
+    if bg_url == fg_url:
+        bg_key = _env_nonempty("REASONING_API_KEY", "SYNVELLO_LLM_API_KEY", default="local-no-key")
+    else:
+        bg_key = _env_nonempty("REASONING_API_KEY", default="local-no-key")
+    return LLMProviderConfig(
+        base_url=bg_url,
+        model=_env_nonempty("REASONING_MODEL", "SYNVELLO_LLM_MODEL", default="qwen2.5-7b-instruct"),
+        api_key=bg_key,
+        max_tokens=768,
+        temperature=0.1,
+    )
+
+
 @dataclass
 class LLMProviderConfig:
     """OpenAI-compatible HTTP inference endpoint configuration."""
@@ -58,28 +79,7 @@ class SynvelloConfig:
             temperature=0.5,
         )
     )
-    background_llm: LLMProviderConfig = field(
-        default_factory=lambda: LLMProviderConfig(
-            base_url=_env_nonempty(
-                "SYNVELLO_BG_LLM_BASE_URL",
-                "REASONING_API_BASE",
-                "SYNVELLO_LLM_BASE_URL",
-                default="http://127.0.0.1:8765/v1",
-            ),
-            model=_env_nonempty(
-                "REASONING_MODEL",
-                "SYNVELLO_LLM_MODEL",
-                default="qwen2.5-7b-instruct",
-            ),
-            api_key=_env_nonempty(
-                "REASONING_API_KEY",
-                "SYNVELLO_LLM_API_KEY",
-                default="local-no-key",
-            ),
-            max_tokens=768,
-            temperature=0.1,
-        )
-    )
+    background_llm: LLMProviderConfig = field(default_factory=_default_background_llm)
 
     # Speech pipeline settings (cascaded approximation)
     speech_enabled: bool = field(
