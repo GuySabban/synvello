@@ -11,6 +11,14 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+def _env_nonempty(*keys: str, default: str) -> str:
+    for key in keys:
+        val = os.getenv(key)
+        if val is not None and val.strip():
+            return val.strip()
+    return default
+
+
 @dataclass
 class LLMProviderConfig:
     """OpenAI-compatible HTTP inference endpoint configuration."""
@@ -43,29 +51,30 @@ class SynvelloConfig:
     # Separate-process model server URLs (foreground and background logically independent)
     foreground_llm: LLMProviderConfig = field(
         default_factory=lambda: LLMProviderConfig(
-            base_url=os.getenv("SYNVELLO_LLM_BASE_URL", "http://127.0.0.1:8765/v1"),
-            model=os.getenv("SYNVELLO_LLM_MODEL", "qwen2.5-7b-instruct"),
-            api_key=os.getenv("SYNVELLO_LLM_API_KEY", "local-no-key"),
+            base_url=_env_nonempty("SYNVELLO_LLM_BASE_URL", default="http://127.0.0.1:8765/v1"),
+            model=_env_nonempty("SYNVELLO_LLM_MODEL", default="qwen2.5-7b-instruct"),
+            api_key=_env_nonempty("SYNVELLO_LLM_API_KEY", default="local-no-key"),
             max_tokens=256,
             temperature=0.5,
         )
     )
     background_llm: LLMProviderConfig = field(
         default_factory=lambda: LLMProviderConfig(
-            base_url=os.getenv(
+            base_url=_env_nonempty(
                 "SYNVELLO_BG_LLM_BASE_URL",
-                os.getenv(
-                    "REASONING_API_BASE",
-                    os.getenv("SYNVELLO_LLM_BASE_URL", "http://127.0.0.1:8765/v1"),
-                ),
+                "REASONING_API_BASE",
+                "SYNVELLO_LLM_BASE_URL",
+                default="http://127.0.0.1:8765/v1",
             ),
-            model=os.getenv(
+            model=_env_nonempty(
                 "REASONING_MODEL",
-                os.getenv("SYNVELLO_LLM_MODEL", "qwen2.5-7b-instruct"),
+                "SYNVELLO_LLM_MODEL",
+                default="qwen2.5-7b-instruct",
             ),
-            api_key=os.getenv(
+            api_key=_env_nonempty(
                 "REASONING_API_KEY",
-                os.getenv("SYNVELLO_LLM_API_KEY", "local-no-key"),
+                "SYNVELLO_LLM_API_KEY",
+                default="local-no-key",
             ),
             max_tokens=768,
             temperature=0.1,

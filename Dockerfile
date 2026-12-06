@@ -2,7 +2,8 @@ FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
+    PIP_NO_CACHE_DIR=1 \
+    SYNVELLO_HOST=0.0.0.0
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3.10 \

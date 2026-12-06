@@ -12,7 +12,9 @@ if [[ -n "${NVIDIA_LIBS}" ]]; then
   export LD_LIBRARY_PATH="${NVIDIA_LIBS}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 fi
 
-"${PYTHON}" "${ROOT_DIR}/scripts/make_fixtures.py"
+if [[ ! -d "${ROOT_DIR}/examples/fixtures/fixture_missing_env" ]]; then
+  "${PYTHON}" "${ROOT_DIR}/scripts/make_fixtures.py"
+fi
 
 echo "Starting separate-process local LLM server on port ${LLM_PORT}..."
 "${PYTHON}" "${ROOT_DIR}/scripts/start_llm_server.py" --port "${LLM_PORT}" &

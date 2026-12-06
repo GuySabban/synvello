@@ -267,6 +267,12 @@ function handleEvent(msg) {
 
   if (t === "session.ready") {
     sessionId = msg.session_id;
+    currentEpoch = typeof msg.conversation_epoch === "number" ? msg.conversation_epoch : 0;
+    activeGenId = null;
+    invalidatedGenerations.clear();
+    assistantBubbles.clear();
+    tasks.clear();
+    renderTasks();
     setConnectedUI(true);
     const fixtures = msg.payload.fixtures || [];
     els.fixtureSelect.innerHTML = fixtures
