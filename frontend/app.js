@@ -154,10 +154,10 @@ function renderTasks() {
   els.taskList.innerHTML = "";
   let awaiting = null;
   for (const t of tasks.values()) {
-    if (t.state === "awaiting_approval") awaiting = t;
+    const mode = t.permissions ? t.permissions.mode : "read_only";
+    if (t.state === "awaiting_approval" && mode !== "read_only") awaiting = t;
     const card = document.createElement("div");
     card.className = "task-card";
-    const mode = t.permissions ? t.permissions.mode : "read_only";
     card.innerHTML = `
       <div class="task-top">
         <strong>${t.task_id}</strong>
@@ -171,11 +171,12 @@ function renderTasks() {
     `;
     const actions = card.querySelector(".task-actions");
     if (!["completed", "cancelled", "failed"].includes(t.state)) {
-      if (t.state === "awaiting_approval") {
+      if (t.state === "awaiting_approval" && mode !== "read_only") {
         const btnApp = document.createElement("button");
         btnApp.className = "btn btn-sm btn-primary";
         btnApp.textContent = "Approve Write";
-        btnApp.onclick = () => sendWS({ type: "task.approve", task_id: t.task_id });
+        btnApp.onclick = () =>
+          sendWS({ type: "task.approve", task_id: t.task_id, expected_revision: t.revision });
         actions.appendChild(btnApp);
       }
       if (mode !== "read_only") {

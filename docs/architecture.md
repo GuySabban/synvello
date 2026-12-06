@@ -83,3 +83,17 @@ created ──► awaiting_approval (if write/exec requested) ──► queued �
 - `synvello/memory/store.py` — Async SQLite persistence (`sessions`, `turns`, `tasks`, `audit_log`, `preferences`).
 - `synvello/server/` — FastAPI HTTP/WebSocket server (`app.py`) and terminal CLI (`cli.py`).
 - `frontend/` — Browser UI (`index.html`, `styles.css`, `app.js`) with revision-aware audio playback queue.
+
+## Regex Intent Routing Limitations & Semantic Replacement Proposal
+
+Current voice/text task routing (`SynvelloRuntime._route_task_intents`) uses deterministic regular expressions to trigger delegation, read-only downgrade, status queries, and cancellation.
+
+### Observed Limitations
+- **ASR homophone fragility**: During the 5-minute live browser run (`sustained_5min_validation.json`), `faster-whisper` (`small.en`) mistranscribed `"diagnose"` as `"Dyke knows"`, causing the delegation regex to miss completely even though the user explicitly asked to read the config and logs.
+- **Paraphrase & negation brittleness**: Regexes require maintaining explicit negation guards (e.g. `"don't cancel that task"`) and fail on natural paraphrases such as `"can you look into why the server crashed?"` or `"never mind, leave that running"`.
+- **No structured argument extraction**: Regexes cannot reliably extract target paths, permission constraints, or which of multiple active tasks a user is referring to.
+
+### Proposed Replacement (Post-PR #1 Milestone)
+Replace regex dispatch with a **two-stage semantic intent router** while keeping `SynvelloRuntime` as the sole authority over permissions and state transitions:
+1. **Lightweight Structured Classifier / Function-Calling Router**: Run a fast schema-constrained JSON call (e.g. grammar-constrained local 1B–7B model or embedding + small classifier, target `<80 ms`) emitting `{intent: "chat" | "delegate" | "steer" | "cancel" | "downgrade_read_only" | "status", task_id, goal, confidence}`.
+2. **Deterministic Runtime Guardrails**: Require confidence above threshold (or explicit confirmation for destructive/write intents), reject cross-session or invalid transitions inside `SynvelloRuntime`, and fall back to plain conversational chat when confidence is low. Do **not** grant the router direct tool or permission authority.

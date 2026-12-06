@@ -136,3 +136,37 @@ def test_websocket_rejects_foreign_origin_and_cross_session_control(tmp_path: Pa
             ev_steer = ws1.receive_json()
             assert ev_steer["type"] == "task.steered"
             assert ev_steer["payload"]["steer_mode"] == "updated_awaiting_approval"
+
+            # Downgrading a pending-approval write task to read_only must invalidate approval,
+            # increment revision, enqueue read-only execution, and reject stale approvals
+            rev_before = ev_steer["payload"]["task"]["revision"]
+            ws1.send_json(
+                {
+                    "type": "task.steer",
+                    "task_id": task_id,
+                    "instructions": "Don't modify anything. Read-only.",
+                    "downgrade_read_only": True,
+                    "restart": False,
+                }
+            )
+            seen_steered = None
+            for _ in range(8):
+                ev = ws1.receive_json()
+                if ev["type"] == "task.steered":
+                    seen_steered = ev
+                    break
+            assert seen_steered is not None
+            assert seen_steered["payload"]["steer_mode"] == "downgraded_and_enqueued_read_only"
+            assert seen_steered["payload"]["task"]["revision"] == rev_before + 1
+            assert seen_steered["payload"]["task"]["permissions"]["mode"] == "read_only"
+            assert seen_steered["payload"]["task"]["state"] != "awaiting_approval"
+
+            # Stale approval request with old revision (or any approval now) must be rejected
+            ws1.send_json({"type": "task.approve", "task_id": task_id, "expected_revision": rev_before})
+            got_denied = False
+            for _ in range(8):
+                ev = ws1.receive_json()
+                if ev["type"] == "permission.denied" and "Stale approval rejected" in ev["payload"].get("reason", ""):
+                    got_denied = True
+                    break
+            assert got_denied is True

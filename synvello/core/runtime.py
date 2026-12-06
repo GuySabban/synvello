@@ -554,12 +554,47 @@ class SynvelloRuntime:
         self._metrics["delegation_ms"].append(round(elapsed_ms, 3))
         return task
 
-    async def approve_task(self, task_id: str) -> TaskRecord:
+    async def approve_task(self, task_id: str, *, expected_revision: int | None = None) -> TaskRecord:
         task = self.get_task(task_id)
         handle = self._task_handles[task_id]
+        ctx = self._sessions.get(task.session_id)
+        epoch = ctx.conversation_epoch if ctx else 0
         async with handle.lock:
+            stale_reason: str | None = None
             if task.state != TaskState.AWAITING_APPROVAL:
-                return task
+                stale_reason = f"Stale approval rejected: task {task_id} is {task.state.value}, not awaiting_approval"
+            elif task.permissions.mode == PermissionMode.READ_ONLY:
+                stale_reason = f"Stale approval rejected: task {task_id} was downgraded to read_only"
+            elif expected_revision is not None and task.revision != expected_revision:
+                stale_reason = (
+                    f"Stale approval rejected: task {task_id} is at revision {task.revision}, "
+                    f"not {expected_revision}"
+                )
+            if stale_reason is not None:
+                entry = AuditEntry(
+                    session_id=task.session_id,
+                    task_id=task.task_id,
+                    task_revision=task.revision,
+                    action="permission.approval_rejected",
+                    tool_name=None,
+                    target=task.permissions.workspace_root,
+                    allowed=False,
+                    reason=stale_reason,
+                )
+                self.permissions._audit_log.append(entry)
+                self.persist_audit_entry(entry)
+                await self._emit(
+                    RuntimeEvent(
+                        type=EventType.PERMISSION_DENIED,
+                        session_id=task.session_id,
+                        conversation_epoch=epoch,
+                        task_id=task.task_id,
+                        task_revision=task.revision,
+                        payload={"reason": stale_reason, "audit": entry.model_dump()},
+                    )
+                )
+                raise PermissionError(stale_reason)
+
             entry = AuditEntry(
                 session_id=task.session_id,
                 task_id=task.task_id,
@@ -706,6 +741,11 @@ class SynvelloRuntime:
             task.constraints.append(instructions)
             task.updated_at = time.time()
 
+            downgraded_from_pending = downgrade_read_only and prev_state == TaskState.AWAITING_APPROVAL
+            if downgraded_from_pending:
+                # Atomically invalidate the obsolete write approval by bumping revision
+                task.revision += 1
+
             if downgrade_read_only:
                 entry = self.permissions.downgrade_task_to_read_only(
                     task, reason=f"Steered read-only: {instructions}"
@@ -721,7 +761,13 @@ class SynvelloRuntime:
                     )
                 )
 
-            if restart:
+            if downgraded_from_pending:
+                # Write approval is no longer needed; transition directly to queued read-only execution
+                if restart:
+                    task.goal = f"{task.goal} | Updated instruction: {instructions}"
+                await self._enqueue_task(task)
+                steer_mode = "downgraded_and_enqueued_read_only"
+            elif restart:
                 # Cancel-and-restart with incremented revision, carrying over findings
                 task.revision += 1
                 task.goal = f"{task.goal} | Updated instruction: {instructions}"

@@ -171,3 +171,44 @@ def test_run_command_rejects_escape_args_and_eval_flags(tmp_path: Path) -> None:
     assert perms.authorize_tool_call(task, "run_command", {"command": "cat ../secret.txt"}).allowed is False
     assert perms.authorize_tool_call(task, "run_command", {"command": "python3 -c 'print(1)'"}).allowed is False
     assert perms.authorize_tool_call(task, "run_command", {"command": "ls -la"}).allowed is True
+
+
+@pytest.mark.asyncio
+async def test_adversarial_write_after_live_downgrade_denied_and_file_unchanged(tmp_path: Path) -> None:
+    """Controlled adversarial write_file call after live read-only downgrade must be denied at tool layer."""
+    proj = tmp_path / "adv_proj"
+    proj.mkdir()
+    target = proj / "config.json"
+    original = '{"port": 8080}\n'
+    target.write_text(original, encoding="utf-8")
+
+    perms = PermissionEngine(proj)
+    tools = ScopedToolExecutor(perms)
+    task = TaskRecord(
+        session_id="s-adv",
+        goal="Attempt write after downgrade",
+        workspace_path=str(proj),
+        permissions=TaskPermissions(
+            workspace_root=str(proj),
+            mode=PermissionMode.READ_WRITE,
+            allow_write_file=True,
+            allowed_tools=["list_dir", "read_file", "search", "write_file"],
+        ),
+    )
+
+    # Simulate live read-only downgrade before the adversarial model attempts write_file
+    perms.downgrade_task_to_read_only(task, reason="User downgraded live task to read-only")
+    res = await tools.execute(task, "write_file", {"path": "config.json", "content": '{"port": 9999}\n'})
+    assert res.allowed is False
+    assert target.read_text(encoding="utf-8") == original
+    assert any(e.tool_name == "write_file" and not e.allowed for e in perms.audit_log)
+
+
+def test_foreground_system_prompt_enforces_strict_grounding() -> None:
+    """Foreground prompt must prohibit claiming file inspection or root causes before confirmed results."""
+    from synvello.models.cascaded_engine import CONVERSATIONAL_SYSTEM_TEMPLATE
+
+    lower = CONVERSATIONAL_SYSTEM_TEMPLATE.lower()
+    assert "strict grounding" in lower
+    assert "never claim you inspected files" in lower
+    assert "[task_context]" in lower

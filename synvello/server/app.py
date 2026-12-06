@@ -144,13 +144,17 @@ def create_app(config: SynvelloConfig | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.post("/api/tasks/{task_id}/approve")
-    async def approve_task(task_id: str, session_id: str) -> dict[str, Any]:
+    async def approve_task(
+        task_id: str, session_id: str, expected_revision: int | None = None
+    ) -> dict[str, Any]:
         try:
             existing = state.runtime.get_task(task_id)
             if existing.session_id != session_id:
                 raise HTTPException(status_code=403, detail="Task belongs to another session")
-            task = await state.runtime.approve_task(task_id)
+            task = await state.runtime.approve_task(task_id, expected_revision=expected_revision)
             return {"task": task.model_dump()}
+        except PermissionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -427,7 +431,13 @@ def create_app(config: SynvelloConfig | None = None) -> FastAPI:
                     elif mtype == "task.cancel":
                         await state.runtime.cancel_task(target_id)
                     elif mtype == "task.approve":
-                        await state.runtime.approve_task(target_id)
+                        raw_rev = msg.get("expected_revision")
+                        exp_rev = int(raw_rev) if raw_rev is not None else None
+                        try:
+                            await state.runtime.approve_task(target_id, expected_revision=exp_rev)
+                        except PermissionError:
+                            # Runtime already emitted permission.denied and logged audit entry
+                            pass
 
                 elif mtype == "runtime.emergency_stop":
                     for ev in tts_cancel_events.values():
