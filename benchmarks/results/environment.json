@@ -1,0 +1,29 @@
+{
+  "recorded_at": "2026-12-06T11:51:00Z",
+  "machine": "Devin VM (AWS KVM)",
+  "os": "Ubuntu 22.04.5 LTS",
+  "kernel": "6.8.0-1060-aws",
+  "cpu": "Intel(R) Xeon(R) Platinum 8259CL CPU @ 2.50GHz",
+  "cpu_cores": 8,
+  "ram_gib": 31.0,
+  "disk_free_gb": 113.0,
+  "gpu": {
+    "name": "Tesla T4",
+    "vram_mib": 15360,
+    "compute_capability": [7, 5],
+    "native_fp16": true,
+    "native_bf16_tensor_cores": false,
+    "driver_version": "580.196.07",
+    "cuda_driver_version": "13.0"
+  },
+  "pytorch": {
+    "version": "2.6.0+cu124",
+    "cuda_available": true,
+    "fp16_matmul_verified": true
+  },
+  "python_version": "3.10.12",
+  "browser": "Google Chrome for Testing 156.0.8078.47",
+  "display": ":0",
+  "audio_hardware": "none (recorded audio fixtures + browser Web Audio)",
+  "mode": "local_ungated_only"
+}
