@@ -196,7 +196,8 @@ def create_app(config: SynvelloConfig | None = None) -> FastAPI:
         origin = ws.headers.get("origin")
         if origin:
             parsed_origin = urlparse(origin)
-            host_header = (ws.headers.get("host") or "").split(":")[0].lower()
+            raw_host = ws.headers.get("host") or ""
+            host_header = (urlparse(f"http://{raw_host}").hostname or "").lower()
             origin_host = (parsed_origin.hostname or "").lower()
             allowed_hosts = {"127.0.0.1", "localhost", "::1"}
             if host_header:
@@ -344,15 +345,22 @@ def create_app(config: SynvelloConfig | None = None) -> FastAPI:
                     if started:
                         pcm_buffer.clear()
                         await state.runtime.set_user_speaking(sid, True)
+                    overflow = b""
                     if vad.in_speech or started:
                         remaining = max_pcm_buffer_bytes - len(pcm_buffer)
                         if remaining > 0:
                             pcm_buffer.extend(pcm_bytes[:remaining])
+                            overflow = pcm_bytes[remaining:]
+                        else:
+                            overflow = pcm_bytes
                         if len(pcm_buffer) >= max_pcm_buffer_bytes:
                             ended = True
+                            vad.reset()
                     if ended and pcm_buffer:
                         raw = bytes(pcm_buffer)
                         pcm_buffer.clear()
+                        if overflow:
+                            pcm_buffer.extend(overflow[:max_pcm_buffer_bytes])
                         await state.runtime.set_user_speaking(sid, False)
                         stt_res = await state.stt.transcribe_pcm16(raw, sample_rate=16000)
                         if stt_res.text:
@@ -435,6 +443,7 @@ def create_app(config: SynvelloConfig | None = None) -> FastAPI:
             state.runtime.unsubscribe(sid, on_runtime_event)
             for ev in tts_cancel_events.values():
                 ev.set()
+            await state.runtime.emergency_stop(sid)
 
     return app
 
