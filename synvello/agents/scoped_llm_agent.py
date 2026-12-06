@@ -146,7 +146,7 @@ class ScopedToolAgentBackend(AgentBackend):
             # If user steered live while the LLM call was in flight, re-prompt with the new constraints
             if len(task.constraints) > constraints_before_call:
                 new_constraints = task.constraints[constraints_before_call:]
-                seen_constraints = len(task.constraints)
+                last_constraint_count = len(task.constraints)
                 messages.append(
                     {
                         "role": "user",

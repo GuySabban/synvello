@@ -113,8 +113,61 @@ async def test_prompt_injection_fenced_and_detected(tmp_path: Path) -> None:
 def test_secret_scrubbing(tmp_path: Path) -> None:
     """§8: API keys and tokens are scrubbed before reaching any model."""
     perms = PermissionEngine(tmp_path)
-    raw = "OPENAI_API_KEY=sk-1234567890abcdef1234567890\nhf_token=hf_abcdefghijklmnopqrstuv\n"
+    raw = (
+        "OPENAI_API_KEY=sk-1234567890abcdef1234567890\n"
+        "hf_token=hf_abcdefghijklmnopqrstuv\n"
+        "Authorization: Bearer unprefixed_secret_token_9876543210\n"
+    )
     cleaned = perms.scrub_secrets(raw)
     assert "sk-1234567890abcdef" not in cleaned
     assert "hf_abcdefghijklmnop" not in cleaned
+    assert "unprefixed_secret_token_9876543210" not in cleaned
     assert "[REDACTED_SECRET]" in cleaned
+
+
+@pytest.mark.asyncio
+async def test_search_skips_symlinks_outside_workspace(tmp_path: Path) -> None:
+    """Search must not read symlink targets pointing outside the task workspace."""
+    outside = tmp_path / "outside.txt"
+    outside.write_text("TOP_SECRET_OUTSIDE_VALUE\n", encoding="utf-8")
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "inside.txt").write_text("SAFE_INSIDE_VALUE\n", encoding="utf-8")
+    (proj / "escape_link.txt").symlink_to(outside)
+
+    perms = PermissionEngine(proj)
+    tools = ScopedToolExecutor(perms)
+    task = TaskRecord(
+        session_id="s1",
+        goal="Search workspace",
+        workspace_path=str(proj),
+        permissions=TaskPermissions(workspace_root=str(proj)),
+    )
+
+    res = await tools.execute(task, "search", {"path": ".", "query": "TOP_SECRET_OUTSIDE_VALUE"})
+    assert res.allowed is True
+    assert "No matches" in res.output
+    assert "escape_link.txt" not in res.output
+
+
+def test_run_command_rejects_escape_args_and_eval_flags(tmp_path: Path) -> None:
+    """Allowlisted commands must still reject traversal, outside paths, and inline eval flags."""
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    perms = PermissionEngine(proj)
+    task = TaskRecord(
+        session_id="s1",
+        goal="Run checks",
+        workspace_path=str(proj),
+        permissions=TaskPermissions(
+            workspace_root=str(proj),
+            mode=PermissionMode.READ_WRITE,
+            allow_run_command=True,
+            allowed_tools=["list_dir", "read_file", "search", "run_command"],
+        ),
+    )
+
+    assert perms.authorize_tool_call(task, "run_command", {"command": "cat /etc/passwd"}).allowed is False
+    assert perms.authorize_tool_call(task, "run_command", {"command": "cat ../secret.txt"}).allowed is False
+    assert perms.authorize_tool_call(task, "run_command", {"command": "python3 -c 'print(1)'"}).allowed is False
+    assert perms.authorize_tool_call(task, "run_command", {"command": "ls -la"}).allowed is True
