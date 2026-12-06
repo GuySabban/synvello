@@ -214,8 +214,7 @@ class SynvelloRuntime:
                     conversation_epoch=ctx.conversation_epoch,
                 )
             )
-            if ctx.assistant_speaking or ctx.active_generation_id is not None:
-                await self.interrupt_generation(session_id, reason="user_barge_in")
+            await self.interrupt_generation(session_id, reason="user_barge_in")
         else:
             await self._flush_pending_deliveries(session_id)
 
@@ -388,8 +387,12 @@ class SynvelloRuntime:
             t for t in self.list_tasks(session_id) if not t.state.is_terminal
         ]
 
-        # 1. Emergency / explicit cancellation
-        if active_tasks and re.search(r"\b(cancel|abort|stop)\b.*\b(task|check|inspection|agent|that)\b", lower):
+        # 1. Emergency / explicit cancellation (ignore negated requests like "don't cancel that task")
+        if (
+            active_tasks
+            and not re.search(r"\b(don'?t|do\s+not|dont|never|not)\s+(cancel|abort|stop)\b", lower)
+            and re.search(r"\b(cancel|abort|stop)\b.*\b(task|check|inspection|agent|that)\b", lower)
+        ):
             target = active_tasks[-1]
             await self.cancel_task(target.task_id, reason=f"User said: {text}")
             notes.append(f"Cancelled task {target.task_id}.")
@@ -557,6 +560,18 @@ class SynvelloRuntime:
         async with handle.lock:
             if task.state != TaskState.AWAITING_APPROVAL:
                 return task
+            entry = AuditEntry(
+                session_id=task.session_id,
+                task_id=task.task_id,
+                task_revision=task.revision,
+                action="permission.write_approved",
+                tool_name=None,
+                target=task.permissions.workspace_root,
+                allowed=True,
+                reason=f"Explicit approval granted for mode={task.permissions.mode.value}",
+            )
+            self.permissions._audit_log.append(entry)
+            self.persist_audit_entry(entry)
             await self._enqueue_task(task)
         return task
 
@@ -713,8 +728,15 @@ class SynvelloRuntime:
                 handle.cancel_event.set()
                 if handle.worker is not None and not handle.worker.done():
                     handle.worker.cancel()
-                await self._enqueue_task(task)
-                steer_mode = "cancel_and_restart"
+                if prev_state == TaskState.AWAITING_APPROVAL and task.permissions.mode != PermissionMode.READ_ONLY:
+                    task.state = TaskState.AWAITING_APPROVAL
+                    task.progress = "Steered while awaiting explicit write approval"
+                    if self.memory is not None:
+                        await self.memory.upsert_task(task)
+                    steer_mode = "updated_awaiting_approval"
+                else:
+                    await self._enqueue_task(task)
+                    steer_mode = "cancel_and_restart"
             else:
                 # Live constraint update without discarding in-flight work
                 task.state = prev_state if prev_state != TaskState.CREATED else TaskState.RUNNING
