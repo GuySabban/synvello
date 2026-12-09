@@ -43,7 +43,7 @@ TOOL_SCHEMAS_TEXT = """Available tools (emit strictly valid JSON: {"tool": "<nam
 # Checked inside _write_file right before committing bytes so cancel / read-only downgrade
 # cannot let an in-flight write land on disk.
 _WRITE_GUARD_LOCK = threading.Lock()
-_ACTIVE_WRITE_TASKS: dict[tuple[Path, str], TaskRecord] = {}
+_ACTIVE_WRITE_TASKS: dict[Path, list[TaskRecord]] = {}
 
 
 class ScopedToolExecutor:
@@ -82,13 +82,12 @@ class ScopedToolExecutor:
             elif tool_name == "write_file":
                 content = str(args.get("content", ""))
                 target = decision.resolved_path
-                write_key = (target, task.task_id) if target is not None else None
-                if write_key is not None:
+                if target is not None:
                     with _WRITE_GUARD_LOCK:
-                        _ACTIVE_WRITE_TASKS[write_key] = task
+                        _ACTIVE_WRITE_TASKS.setdefault(target, []).append(task)
                 # Do NOT pop _ACTIVE_WRITE_TASKS on CancelledError while the worker thread
                 # may still be in flight; _write_file cleans up once the thread finishes.
-                raw = await asyncio.to_thread(self._write_file, target, content, task.task_id)
+                raw = await asyncio.to_thread(self._write_file, target, content)
             elif tool_name == "run_command":
                 cmd = str(args.get("command", ""))
                 raw = await self._run_command(task_root, cmd)
@@ -322,16 +321,15 @@ class ScopedToolExecutor:
         return f"No matches for '{query}'." + note
 
     @staticmethod
-    def _write_file(target: Path | None, content: str, task_id: str = "") -> str:
+    def _write_file(target: Path | None, content: str) -> str:
         if target is None:
             return "Invalid target path."
-        write_key = (target, task_id)
         # Hold _WRITE_GUARD_LOCK across re-check AND commit so cancellation/downgrade
         # cannot slip in between check and os.open/os.write.
         try:
             with _WRITE_GUARD_LOCK:
-                active_task = _ACTIVE_WRITE_TASKS.get(write_key)
-                if active_task is not None:
+                active_list = _ACTIVE_WRITE_TASKS.get(target, [])
+                for active_task in active_list:
                     if active_task.state in {TaskState.CANCELLING, TaskState.CANCELLED, TaskState.FAILED}:
                         raise PermissionError("Write aborted: task was cancelled before commit")
                     if (
@@ -349,7 +347,11 @@ class ScopedToolExecutor:
             return f"Wrote {len(content)} bytes to {target.name}."
         finally:
             with _WRITE_GUARD_LOCK:
-                _ACTIVE_WRITE_TASKS.pop(write_key, None)
+                active_list = _ACTIVE_WRITE_TASKS.get(target)
+                if active_list:
+                    active_list.pop(0)
+                    if not active_list:
+                        _ACTIVE_WRITE_TASKS.pop(target, None)
 
     @staticmethod
     async def _run_command(cwd: Path, command: str) -> str:
