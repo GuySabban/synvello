@@ -7,6 +7,7 @@ import base64
 import binascii
 import hmac
 import json
+import os
 import re
 import time
 from contextlib import asynccontextmanager
