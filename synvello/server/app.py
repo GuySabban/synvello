@@ -15,7 +15,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import uvicorn
-from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -199,14 +199,12 @@ def create_app(config: SynvelloConfig | None = None) -> FastAPI:
                 content=json.dumps({"service": "synvello", "status": "ok"}),
                 media_type="application/json",
             )
-        # Issue HttpOnly SameSite=Strict session cookie for same-origin local UI
-        # only when the caller already authenticated via token query/header OR
-        # reached the loopback UI directly on an allowed host.
+        # Issue HttpOnly SameSite=Strict session cookie ONLY when the caller
+        # already authenticated with the valid bearer/query token on an allowed host.
         raw_host = request.headers.get("host", "")
         host_only = (urlparse(f"http://{raw_host}").hostname or "").lower()
-        if host_only in allowed_hosts and (
-            _token_matches(_extract_http_token(request), cfg.auth_token)
-            or host_only in {"127.0.0.1", "localhost", "::1"}
+        if host_only in allowed_hosts and _token_matches(
+            _extract_http_token(request), cfg.auth_token
         ):
             resp.set_cookie(
                 key=AUTH_COOKIE_NAME,
@@ -234,8 +232,11 @@ def create_app(config: SynvelloConfig | None = None) -> FastAPI:
         }
 
     @app.get("/api/tasks", dependencies=[Depends(require_auth)])
-    async def list_tasks(session_id: str) -> dict[str, Any]:
-        tasks = [t.model_dump() for t in state.runtime.list_tasks(session_id)]
+    async def list_tasks(session_id: str = Query(..., min_length=1)) -> dict[str, Any]:
+        clean_sid = session_id.strip()
+        if not clean_sid:
+            raise HTTPException(status_code=422, detail="session_id must be non-empty")
+        tasks = [t.model_dump() for t in state.runtime.list_tasks(clean_sid)]
         return {"tasks": tasks}
 
     @app.post("/api/tasks", dependencies=[Depends(require_auth)])
@@ -319,10 +320,15 @@ def create_app(config: SynvelloConfig | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/api/audit", dependencies=[Depends(require_auth)])
-    async def audit_log(session_id: str, limit: int = 50) -> dict[str, Any]:
-        entries = await state.memory.list_audit(session_id=session_id, limit=limit)
+    async def audit_log(
+        session_id: str = Query(..., min_length=1), limit: int = 50
+    ) -> dict[str, Any]:
+        clean_sid = session_id.strip()
+        if not clean_sid:
+            raise HTTPException(status_code=422, detail="session_id must be non-empty")
+        entries = await state.memory.list_audit(session_id=clean_sid, limit=limit)
         if not entries:
-            raw_entries = [e for e in state.permissions.audit_log if e.session_id == session_id]
+            raw_entries = [e for e in state.permissions.audit_log if e.session_id == clean_sid]
             entries = [e.model_dump() for e in raw_entries[-limit:]][::-1]
         return {"entries": entries}
 
@@ -501,6 +507,8 @@ def create_app(config: SynvelloConfig | None = None) -> FastAPI:
                         sid, stt_res.text, workspace_hint=workspace_hint
                     )
 
+        active_workspace_path: str | None = None
+
         try:
             while True:
                 frame = await ws.receive()
@@ -510,7 +518,7 @@ def create_app(config: SynvelloConfig | None = None) -> FastAPI:
                 # Binary WebSocket frames carry raw 16 kHz PCM16 audio (lower overhead than base64 JSON)
                 if frame.get("bytes") is not None:
                     try:
-                        await _handle_pcm_bytes(frame["bytes"])
+                        await _handle_pcm_bytes(frame["bytes"], workspace_hint=active_workspace_path)
                     except Exception as exc:
                         await _send_ws_error("binary_audio", str(exc))
                     continue
@@ -534,10 +542,17 @@ def create_app(config: SynvelloConfig | None = None) -> FastAPI:
                     await _send_ws_error("ws.schema", "WebSocket message missing string 'type'")
                     continue
 
+                if isinstance(msg.get("workspace_path"), str) and msg["workspace_path"].strip():
+                    active_workspace_path = msg["workspace_path"].strip()
+
                 try:
-                    if mtype == "user.text":
+                    if mtype == "config.workspace":
+                        ws_val = msg.get("workspace_path")
+                        active_workspace_path = ws_val.strip() if isinstance(ws_val, str) and ws_val.strip() else None
+
+                    elif mtype == "user.text":
                         text = str(msg.get("text", "")).strip()
-                        workspace = msg.get("workspace_path")
+                        workspace = msg.get("workspace_path") or active_workspace_path
                         await state.runtime.handle_user_message(sid, text, workspace_hint=workspace)
 
                     elif mtype == "user.audio_wav":
@@ -713,7 +728,9 @@ def _list_fixtures(root: Path) -> list[dict[str, str]]:
 def main() -> None:
     cfg = SynvelloConfig()
     print(f"[synvello] Listening on http://{cfg.host}:{cfg.port}/")
-    print(f"[synvello] Authenticated URL: http://{cfg.host}:{cfg.port}/?token={cfg.auth_token}")
+    print(
+        "[synvello] Auth enabled (set SYNVELLO_AUTH_TOKEN or pass ?token=<token> on initial load; token omitted from logs)."
+    )
     uvicorn.run(
         create_app(cfg),
         host=cfg.host,

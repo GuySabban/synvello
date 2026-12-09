@@ -325,6 +325,9 @@ function handleEvent(msg) {
       opt.textContent = String(f.name || "");
       els.fixtureSelect.appendChild(opt);
     }
+    if (els.fixtureSelect.value) {
+      sendWS({ type: "config.workspace", workspace_path: els.fixtureSelect.value });
+    }
     appendSystemMessage(`Session ${sessionId} ready (${msg.payload.capabilities.engine_label}, agent=${msg.payload.agent_backend}).`);
   } else if (t === "user.transcript") {
     appendMessage("user", msg.payload.text, `epoch ${msg.conversation_epoch}`);
@@ -444,6 +447,8 @@ els.btnEmergencyStop.onclick = () => {
 };
 els.btnRefreshHealth.onclick = refreshDiagnostics;
 els.chkSpeech.onchange = () => sendWS({ type: "config.speech", enabled: els.chkSpeech.checked });
+els.fixtureSelect.onchange = () =>
+  sendWS({ type: "config.workspace", workspace_path: els.fixtureSelect.value });
 
 els.btnSend.onclick = () => {
   const text = els.textInput.value.trim();

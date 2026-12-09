@@ -83,6 +83,31 @@ def test_authenticated_rest_tasks_and_audit_are_session_scoped(auth_client) -> N
         assert resp_a.status_code == 200
         assert resp_a.json()["tasks"][0]["task_id"] == tid
 
+        # Empty session_id is rejected on both /api/tasks and /api/audit
+        assert auth_client.get("/api/tasks", params={"session_id": ""}, headers=auth_client.api_headers).status_code == 422
+        assert auth_client.get("/api/audit", params={"session_id": ""}, headers=auth_client.api_headers).status_code == 422
+        assert auth_client.get("/api/audit", params={"session_id": "   "}, headers=auth_client.api_headers).status_code == 422
+
+        # Cross-session audit isolation: session A's denied delegation is invisible to other sessions
+        ws_a.send_json({"type": "task.delegate", "goal": "bad", "workspace_path": "/etc"})
+        _drain_until(ws_a, "permission.denied")
+        time.sleep(0.1)
+        audit_a = auth_client.get(
+            "/api/audit", params={"session_id": sid_a}, headers=auth_client.api_headers
+        ).json()["entries"]
+        audit_other = auth_client.get(
+            "/api/audit", params={"session_id": "other-session"}, headers=auth_client.api_headers
+        ).json()["entries"]
+        assert len(audit_a) >= 1
+        assert audit_other == []
+
+        # Unauthenticated GET / must NOT hand out the bearer token cookie
+        r_index = auth_client.get("/")
+        assert "synvello_token" not in r_index.cookies
+        # Authenticated GET /?token=... sets the HttpOnly cookie
+        r_auth_index = auth_client.get("/", params={"token": auth_client.cfg.auth_token})
+        assert r_auth_index.cookies.get("synvello_token") == auth_client.cfg.auth_token
+
 
 def test_out_of_root_and_global_root_delegation_denied_and_audited(auth_client) -> None:
     with auth_client.websocket_connect("/ws", headers=auth_client.ws_headers) as ws:
