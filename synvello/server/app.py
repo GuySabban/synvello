@@ -734,10 +734,11 @@ def main() -> None:
             "[synvello] Auth enabled using SYNVELLO_AUTH_TOKEN (pass ?token=<token> on initial browser load; token omitted from logs)."
         )
     else:
-        token_file = Path(cfg.db_path).resolve().parent / ".auth_token"
+        token_file = Path(cfg.db_path).resolve().parent / f".auth_token.{cfg.port}"
         token_file.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(token_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd = os.open(str(token_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
         try:
+            os.fchmod(fd, 0o600)
             os.write(fd, (cfg.auth_token + "\n").encode("utf-8"))
         finally:
             os.close(fd)
