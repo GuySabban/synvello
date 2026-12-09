@@ -321,29 +321,44 @@ class ScopedToolExecutor:
         return f"No matches for '{query}'." + note
 
     @staticmethod
+    def _assert_write_still_allowed(target: Path) -> None:
+        with _WRITE_GUARD_LOCK:
+            active_list = list(_ACTIVE_WRITE_TASKS.get(target, []))
+        for active_task in active_list:
+            if active_task.state in {TaskState.CANCELLING, TaskState.CANCELLED, TaskState.FAILED}:
+                raise PermissionError("Write aborted: task was cancelled before commit")
+            if (
+                active_task.permissions.mode != PermissionMode.READ_WRITE
+                or not active_task.permissions.allow_write_file
+            ):
+                raise PermissionError("Write aborted: task was downgraded to read_only before commit")
+
+    @staticmethod
     def _write_file(target: Path | None, content: str) -> str:
         if target is None:
             return "Invalid target path."
-        # Hold _WRITE_GUARD_LOCK across re-check AND commit so cancellation/downgrade
-        # cannot slip in between check and os.open/os.write.
+        # Never hold _WRITE_GUARD_LOCK across filesystem syscalls (so a slow/blocked open
+        # cannot stall the event loop). Use O_NOFOLLOW | O_NONBLOCK + fstat(S_ISREG) and
+        # re-check cancellation/downgrade both before open and immediately before os.write.
         try:
-            with _WRITE_GUARD_LOCK:
-                active_list = _ACTIVE_WRITE_TASKS.get(target, [])
-                for active_task in active_list:
-                    if active_task.state in {TaskState.CANCELLING, TaskState.CANCELLED, TaskState.FAILED}:
-                        raise PermissionError("Write aborted: task was cancelled before commit")
-                    if (
-                        active_task.permissions.mode != PermissionMode.READ_WRITE
-                        or not active_task.permissions.allow_write_file
-                    ):
-                        raise PermissionError("Write aborted: task was downgraded to read_only before commit")
-                target.parent.mkdir(parents=True, exist_ok=True)
-                flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-                fd = os.open(str(target), flags, 0o600)
-                try:
-                    os.write(fd, content.encode("utf-8"))
-                finally:
-                    os.close(fd)
+            ScopedToolExecutor._assert_write_still_allowed(target)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            flags = (
+                os.O_WRONLY
+                | os.O_CREAT
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_NONBLOCK", 0)
+            )
+            fd = os.open(str(target), flags, 0o600)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    raise PermissionError("Refused to write to non-regular file.")
+                ScopedToolExecutor._assert_write_still_allowed(target)
+                os.ftruncate(fd, 0)
+                os.write(fd, content.encode("utf-8"))
+            finally:
+                os.close(fd)
             return f"Wrote {len(content)} bytes to {target.name}."
         finally:
             with _WRITE_GUARD_LOCK:
