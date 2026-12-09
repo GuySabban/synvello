@@ -24,6 +24,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+stt = [
+    "faster-whisper>=1.1.0,<2.0",
+]
+# Optional GPL-3.0-or-later TTS backend (separate from Synvello's Apache-2.0 core; see NOTICE)
+tts-piper = [
+    "piper-tts>=1.2.0,<2.0",
+]
 speech = [
     "faster-whisper>=1.1.0,<2.0",
     "piper-tts>=1.2.0,<2.0",

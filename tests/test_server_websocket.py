@@ -10,6 +10,13 @@ from synvello.config import SynvelloConfig
 from synvello.server.app import create_app
 
 
+def _auth_headers(cfg: SynvelloConfig) -> dict[str, str]:
+    return {
+        "origin": f"http://127.0.0.1:{cfg.port}",
+        "authorization": f"Bearer {cfg.auth_token}",
+    }
+
+
 def test_http_health_and_frontend_served(tmp_path: Path) -> None:
     fixtures_root = tmp_path / "workspace"
     fixtures_root.mkdir()
@@ -19,23 +26,28 @@ def test_http_health_and_frontend_served(tmp_path: Path) -> None:
         db_path=tmp_path / "synvello.db",
     )
     app = create_app(cfg)
+    headers = {"authorization": f"Bearer {cfg.auth_token}"}
     with TestClient(app) as client:
         resp_root = client.get("/")
         assert resp_root.status_code == 200
         assert "Synvello" in resp_root.text
         assert "cascaded approximation" in resp_root.text
+        assert "content-security-policy" in {k.lower() for k in resp_root.headers}
 
-        resp_health = client.get("/api/health")
+        # Unauthenticated API must be rejected
+        assert client.get("/api/health").status_code == 401
+
+        resp_health = client.get("/api/health", headers=headers)
         assert resp_health.status_code == 200
         data = resp_health.json()
         assert data["capabilities"]["native_full_duplex_speech"] is False
         assert data["capabilities"]["simulated_cascaded_duplex"] is True
 
-        resp_tasks = client.get("/api/tasks")
+        resp_tasks = client.get("/api/tasks", params={"session_id": "sess-test"}, headers=headers)
         assert resp_tasks.status_code == 200
         assert resp_tasks.json()["tasks"] == []
 
-        resp_audit = client.get("/api/audit")
+        resp_audit = client.get("/api/audit", params={"session_id": "sess-test"}, headers=headers)
         assert resp_audit.status_code == 200
 
 
@@ -48,7 +60,7 @@ def test_websocket_lifecycle_delegate_cancel_and_emergency_stop(tmp_path: Path) 
         db_path=tmp_path / "synvello.db",
     )
     app = create_app(cfg)
-    with TestClient(app) as client, client.websocket_connect("/ws") as ws:
+    with TestClient(app) as client, client.websocket_connect("/ws", headers=_auth_headers(cfg)) as ws:
         ready = ws.receive_json()
         assert ready["type"] == "session.ready"
         assert ready["payload"]["capabilities"]["native_full_duplex_speech"] is False
@@ -100,7 +112,10 @@ def test_websocket_rejects_foreign_origin_and_cross_session_control(tmp_path: Pa
             with client.websocket_connect("/ws", headers={"origin": "https://evil.example"}):
                 pass
 
-        with client.websocket_connect("/ws") as ws1, client.websocket_connect("/ws") as ws2:
+        with (
+            client.websocket_connect("/ws", headers=_auth_headers(cfg)) as ws1,
+            client.websocket_connect("/ws", headers=_auth_headers(cfg)) as ws2,
+        ):
             ws1.receive_json()
             ws2.receive_json()
             ws1.send_json(

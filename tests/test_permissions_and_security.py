@@ -151,10 +151,9 @@ async def test_search_skips_symlinks_outside_workspace(tmp_path: Path) -> None:
 
 
 def test_run_command_rejects_escape_args_and_eval_flags(tmp_path: Path) -> None:
-    """Allowlisted commands must still reject traversal, outside paths, and inline eval flags."""
+    """run_command is disabled by default; even when opted in, escape args and eval flags are rejected."""
     proj = tmp_path / "proj"
     proj.mkdir()
-    perms = PermissionEngine(proj)
     task = TaskRecord(
         session_id="s1",
         goal="Run checks",
@@ -167,10 +166,16 @@ def test_run_command_rejects_escape_args_and_eval_flags(tmp_path: Path) -> None:
         ),
     )
 
-    assert perms.authorize_tool_call(task, "run_command", {"command": "cat /etc/passwd"}).allowed is False
-    assert perms.authorize_tool_call(task, "run_command", {"command": "cat ../secret.txt"}).allowed is False
-    assert perms.authorize_tool_call(task, "run_command", {"command": "python3 -c 'print(1)'"}).allowed is False
-    assert perms.authorize_tool_call(task, "run_command", {"command": "ls -la"}).allowed is True
+    # Default engine disables run_command entirely
+    default_perms = PermissionEngine(proj)
+    assert default_perms.authorize_tool_call(task, "run_command", {"command": "ls -la"}).allowed is False
+
+    # Opt-in engine still rejects traversal, outside paths, and interpreter/eval flags
+    opt_in_perms = PermissionEngine(proj, allow_command_execution=True)
+    assert opt_in_perms.authorize_tool_call(task, "run_command", {"command": "cat /etc/passwd"}).allowed is False
+    assert opt_in_perms.authorize_tool_call(task, "run_command", {"command": "cat ../secret.txt"}).allowed is False
+    assert opt_in_perms.authorize_tool_call(task, "run_command", {"command": "python3 -c 'print(1)'"}).allowed is False
+    assert opt_in_perms.authorize_tool_call(task, "run_command", {"command": "ls -la"}).allowed is True
 
 
 @pytest.mark.asyncio

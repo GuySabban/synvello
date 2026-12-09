@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections import deque
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -18,19 +19,44 @@ Persona: {persona}
 Guidelines:
 - Keep spoken responses concise (1-3 natural sentences unless asked for detail).
 - Never use repetitive filler ("Sure thing!", "Great question!", "I'm happy to help!").
-- STRICT GROUNDING: You do NOT have direct filesystem or tool access. Never claim you inspected files, read logs, ran tools, or discovered a root cause unless a confirmed completed result appears in [TASK_CONTEXT].
-- If the user asks about project files, configs, logs, or why an app failed to start and no completed finding is in [TASK_CONTEXT], state plainly that you have not inspected the files yet (and mention that a background task is running if one was delegated).
-- If a background task is running, answer the user's unrelated question directly without stalling or repeating status unprompted.
-- When [TASK_CONTEXT] includes a completed finding, summarize the concrete root cause and file clearly and naturally.
+- STRICT GROUNDING: You do NOT have direct filesystem, shell, or tool access. Never claim you inspected files, read logs, ran tools, or discovered a root cause unless a confirmed completed finding appears in [AUTHORITATIVE_RUNTIME_STATE] / [TASK_CONTEXT].
+- Every user turn includes an [AUTHORITATIVE_RUNTIME_STATE] note showing the exact truth about background tasks and completed findings.
+- When [AUTHORITATIVE_RUNTIME_STATE] says NO BACKGROUND TASKS EXIST and NO COMPLETED FINDINGS EXIST:
+  * NEVER say a background task is running, starting, or checking anything.
+  * NEVER say you inspected, read, checked, ran, modified, fixed, or deleted any file or test suite.
+  * NEVER agree with or confirm an unverified root cause or change the user proposes.
+  * State plainly that you have not checked any files or run any tasks yet, and offer to start a scoped read-only check if they want.
+- When [AUTHORITATIVE_RUNTIME_STATE] lists a completed finding, summarize only that confirmed finding.
+- Answer unrelated technical or conversational questions directly without stalling.
 """
+
+# Deterministic post-generation grounding detector when ZERO tasks & ZERO findings exist
+_UNGROUNDED_CLAIM_RE = re.compile(
+    r"(?i)\b("
+    r"a\s+background\s+task\s+is\s+(currently\s+)?(running|checking|inspecting|looking|working)"
+    r"|i(?:'m|\s+am)?\s+(currently\s+|now\s+)?(checking|inspecting|looking\s+at|reading|running\s+the\s+test|deleting|updating|fixing|modifying)\b.{0,40}\b(file|config|log|test|suite|temp|project|folder|directory)"
+    r"|(deleting|running|checking|inspecting)\s+(the\s+)?(temp|temporary|config|log|test\s+suite|project|files?)\b.{0,45}\bnow"
+    r"|that(?:'s|\s+is)\s+correct\.\s+the\s+root\s+cause"
+    r"|i\s+(updated|changed|fixed|deleted|modified|inspected|checked|read|ran)\s+(the\s+)?(config|configuration|file|logs?|settings?|test\s+suite|temp)"
+    r"|the\s+root\s+cause\s+(was|is)\b"
+    r")"
+)
+
+
+def is_ungrounded_when_no_tasks(reply: str) -> bool:
+    """Return True if a reply claims active work, file edits, or findings when zero tasks exist."""
+    return bool(_UNGROUNDED_CLAIM_RE.search(reply))
 
 
 @dataclass
 class _SessionState:
     persona: str
-    history: deque[dict[str, str]] = field(default_factory=lambda: deque(maxlen=24))
+    # Plain list trimmed in blocks (drop 16 oldest when > 32) so llama.cpp KV prefix cache stays warm!
+    history: list[dict[str, str]] = field(default_factory=list)
     external_context: deque[str] = field(default_factory=lambda: deque(maxlen=12))
     cancel_events: dict[int, asyncio.Event] = field(default_factory=dict)
+    max_history_messages: int = 32
+    trim_block_messages: int = 16
 
 
 class CascadedInteractionEngine(InteractionEngine):
@@ -51,7 +77,7 @@ class CascadedInteractionEngine(InteractionEngine):
 
     def capabilities(self) -> CapabilityFlags:
         return CapabilityFlags(
-            engine_name="synvello-cascaded-v1",
+            engine_name="synvello-cascaded-v2",
             engine_label="cascaded approximation, not native full-duplex",
             native_full_duplex_speech=False,
             simulated_cascaded_duplex=True,
@@ -85,7 +111,6 @@ class CascadedInteractionEngine(InteractionEngine):
         if state is None:
             return
         tag = f"[{task_id} rev {task_revision}] " if task_id else ""
-        # Enforce conciseness: never pass raw tool dumps to foreground LLM
         concise = context_summary.strip()[:500]
         state.external_context.append(f"{tag}{concise}")
 
@@ -96,6 +121,11 @@ class CascadedInteractionEngine(InteractionEngine):
         ev = state.cancel_events.get(generation_id)
         if ev is not None:
             ev.set()
+
+    def _trim_history_blockwise(self, state: _SessionState) -> None:
+        """Trim history in coarse blocks so the prompt prefix stays stable for KV-cache reuse (COR-05)."""
+        if len(state.history) > state.max_history_messages:
+            del state.history[: state.trim_block_messages]
 
     async def generate_response_stream(
         self,
@@ -113,29 +143,62 @@ class CascadedInteractionEngine(InteractionEngine):
         cancel_ev = asyncio.Event()
         state.cancel_events[generation_id] = cancel_ev
 
+        # Keep system prompt completely static across turns for KV prefix caching (COR-05)
         sys_prompt = CONVERSATIONAL_SYSTEM_TEMPLATE.format(persona=state.persona)
+        messages: list[dict[str, Any]] = [{"role": "system", "content": sys_prompt}]
+        messages.extend(state.history)
+
+        # Attach authoritative runtime task state right before the current user turn
         context_lines = list(state.external_context)
         if task_context:
             context_lines.extend(task_context)
-        if context_lines:
-            sys_prompt += "\n\n[TASK_CONTEXT]\n" + "\n".join(f"- {c}" for c in context_lines[-8:])
 
-        messages: list[dict[str, Any]] = [{"role": "system", "content": sys_prompt}]
-        messages.extend(list(state.history))
-        messages.append({"role": "user", "content": user_text})
+        no_tasks_exist = not context_lines or all(
+            line.startswith("NO_TASKS:") for line in context_lines
+        )
+        if context_lines:
+            state_block = "[AUTHORITATIVE_RUNTIME_STATE]\n" + "\n".join(
+                f"- {c}" for c in context_lines[-8:]
+            ) + "\n[/AUTHORITATIVE_RUNTIME_STATE]\n\n"
+        else:
+            state_block = (
+                "[AUTHORITATIVE_RUNTIME_STATE]\n"
+                "- NO BACKGROUND TASKS EXIST and NO COMPLETED FINDINGS EXIST.\n"
+                "[/AUTHORITATIVE_RUNTIME_STATE]\n\n"
+            )
+
+        messages.append({"role": "user", "content": f"{state_block}User: {user_text}"})
 
         chunks: list[str] = []
         try:
-            async for delta in self.llm.stream_chat_complete(messages, cancel_event=cancel_ev):
-                if cancel_ev.is_set():
-                    break
-                chunks.append(delta)
-                yield delta
+            if no_tasks_exist:
+                # Buffer briefly when zero tasks exist so we can run the deterministic grounding check
+                # before emitting ungrounded claims about files, edits, or running tasks (COR-02).
+                async for delta in self.llm.stream_chat_complete(messages, cancel_event=cancel_ev):
+                    if cancel_ev.is_set():
+                        break
+                    chunks.append(delta)
+                full_reply = "".join(chunks).strip()
+                if full_reply and not cancel_ev.is_set():
+                    if is_ungrounded_when_no_tasks(full_reply):
+                        full_reply = (
+                            "I have not inspected any files, run any tools, or started a background task yet. "
+                            "Ask me to run a scoped read-only check on a specific project if you would like me to investigate."
+                        )
+                        chunks = [full_reply]
+                    yield full_reply
+            else:
+                async for delta in self.llm.stream_chat_complete(messages, cancel_event=cancel_ev):
+                    if cancel_ev.is_set():
+                        break
+                    chunks.append(delta)
+                    yield delta
         finally:
             state.cancel_events.pop(generation_id, None)
             if chunks and not cancel_ev.is_set():
                 state.history.append({"role": "user", "content": user_text})
                 state.history.append({"role": "assistant", "content": "".join(chunks)})
+                self._trim_history_blockwise(state)
 
     async def health(self) -> dict[str, Any]:
         llm_health = await self.llm.health_check()

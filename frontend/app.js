@@ -146,30 +146,61 @@ function appendSystemMessage(text) {
 }
 
 function renderTasks() {
+  els.taskList.replaceChildren();
   if (tasks.size === 0) {
-    els.taskList.innerHTML = '<div class="muted">No background tasks yet.</div>';
+    const empty = document.createElement("div");
+    empty.className = "muted";
+    empty.textContent = "No background tasks yet.";
+    els.taskList.appendChild(empty);
     els.approvalBanner.classList.add("hidden");
     return;
   }
-  els.taskList.innerHTML = "";
   let awaiting = null;
   for (const t of tasks.values()) {
     const mode = t.permissions ? t.permissions.mode : "read_only";
     if (t.state === "awaiting_approval" && mode !== "read_only") awaiting = t;
     const card = document.createElement("div");
     card.className = "task-card";
-    card.innerHTML = `
-      <div class="task-top">
-        <strong>${t.task_id}</strong>
-        <span>rev ${t.revision} · ${t.state} · <code>${mode}</code></span>
-      </div>
-      <div>${escapeHtml(t.goal)}</div>
-      <div class="muted">${escapeHtml(t.progress || "")}</div>
-      ${t.result_summary ? `<div style="margin-top:4px;color:#86efac;">${escapeHtml(t.result_summary)}</div>` : ""}
-      ${t.error ? `<div style="margin-top:4px;color:#fca5a5;">Error: ${escapeHtml(t.error)}</div>` : ""}
-      <div class="task-actions"></div>
-    `;
-    const actions = card.querySelector(".task-actions");
+
+    const top = document.createElement("div");
+    top.className = "task-top";
+    const idStrong = document.createElement("strong");
+    idStrong.textContent = String(t.task_id || "");
+    const metaSpan = document.createElement("span");
+    metaSpan.textContent = `rev ${t.revision} · ${t.state} · `;
+    const modeCode = document.createElement("code");
+    modeCode.textContent = String(mode);
+    metaSpan.appendChild(modeCode);
+    top.appendChild(idStrong);
+    top.appendChild(metaSpan);
+    card.appendChild(top);
+
+    const goalDiv = document.createElement("div");
+    goalDiv.textContent = String(t.goal || "");
+    card.appendChild(goalDiv);
+
+    const progDiv = document.createElement("div");
+    progDiv.className = "muted";
+    progDiv.textContent = String(t.progress || "");
+    card.appendChild(progDiv);
+
+    if (t.result_summary) {
+      const resDiv = document.createElement("div");
+      resDiv.style.marginTop = "4px";
+      resDiv.style.color = "#86efac";
+      resDiv.textContent = String(t.result_summary);
+      card.appendChild(resDiv);
+    }
+    if (t.error) {
+      const errDiv = document.createElement("div");
+      errDiv.style.marginTop = "4px";
+      errDiv.style.color = "#fca5a5";
+      errDiv.textContent = `Error: ${t.error}`;
+      card.appendChild(errDiv);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "task-actions";
     if (!["completed", "cancelled", "failed"].includes(t.state)) {
       if (t.state === "awaiting_approval" && mode !== "read_only") {
         const btnApp = document.createElement("button");
@@ -199,12 +230,17 @@ function renderTasks() {
       btnCancel.onclick = () => sendWS({ type: "task.cancel", task_id: t.task_id });
       actions.appendChild(btnCancel);
     }
+    card.appendChild(actions);
     els.taskList.appendChild(card);
   }
 
   if (awaiting) {
     els.approvalBanner.classList.remove("hidden");
-    els.approvalBanner.innerHTML = `Permission approval required for <strong>${awaiting.task_id}</strong> (${escapeHtml(awaiting.goal)}).`;
+    els.approvalBanner.replaceChildren();
+    els.approvalBanner.append("Permission approval required for ");
+    const strong = document.createElement("strong");
+    strong.textContent = String(awaiting.task_id || "");
+    els.approvalBanner.append(strong, ` (${awaiting.goal || ""}).`);
   } else {
     els.approvalBanner.classList.add("hidden");
   }
@@ -222,20 +258,26 @@ function sendWS(obj) {
 
 async function refreshDiagnostics() {
   try {
-    const [hResp, aResp] = await Promise.all([fetch("/api/health"), fetch("/api/audit?limit=15")]);
+    const hResp = await fetch("/api/health");
     const health = await hResp.json();
-    const audit = await aResp.json();
     els.diagnosticsBox.textContent = JSON.stringify(health, null, 2);
     if (health.capabilities && health.capabilities.engine_label) {
       els.engineBadge.textContent = health.capabilities.engine_label;
     }
-    if (audit.entries && audit.entries.length > 0) {
-      els.auditLog.innerHTML = audit.entries
-        .map(
-          (e) =>
-            `<div class="audit-item ${e.allowed ? "" : "denied"}"><strong>${escapeHtml(e.action)}</strong> ${escapeHtml(e.tool_name || "")} — ${escapeHtml(e.reason)}</div>`
-        )
-        .join("");
+    if (sessionId) {
+      const aResp = await fetch(`/api/audit?session_id=${encodeURIComponent(sessionId)}&limit=15`);
+      const audit = await aResp.json();
+      if (audit.entries && audit.entries.length > 0) {
+        els.auditLog.replaceChildren();
+        for (const e of audit.entries) {
+          const item = document.createElement("div");
+          item.className = `audit-item ${e.allowed ? "" : "denied"}`;
+          const act = document.createElement("strong");
+          act.textContent = String(e.action || "");
+          item.append(act, ` ${e.tool_name || ""} — ${e.reason || ""}`);
+          els.auditLog.appendChild(item);
+        }
+      }
     }
   } catch (err) {
     els.diagnosticsBox.textContent = `Health fetch failed: ${err}`;
@@ -276,9 +318,13 @@ function handleEvent(msg) {
     renderTasks();
     setConnectedUI(true);
     const fixtures = msg.payload.fixtures || [];
-    els.fixtureSelect.innerHTML = fixtures
-      .map((f) => `<option value="${escapeHtml(f.path)}">${escapeHtml(f.name)}</option>`)
-      .join("");
+    els.fixtureSelect.replaceChildren();
+    for (const f of fixtures) {
+      const opt = document.createElement("option");
+      opt.value = String(f.path || "");
+      opt.textContent = String(f.name || "");
+      els.fixtureSelect.appendChild(opt);
+    }
     appendSystemMessage(`Session ${sessionId} ready (${msg.payload.capabilities.engine_label}, agent=${msg.payload.agent_backend}).`);
   } else if (t === "user.transcript") {
     appendMessage("user", msg.payload.text, `epoch ${msg.conversation_epoch}`);
@@ -344,22 +390,32 @@ async function startMic() {
     micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
     audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
     const src = audioCtx.createMediaStreamSource(micStream);
-    scriptNode = audioCtx.createScriptProcessor(4096, 1, 1);
-    scriptNode.onaudioprocess = (e) => {
-      const float32 = e.inputBuffer.getChannelData(0);
-      const int16 = new Int16Array(float32.length);
-      for (let i = 0; i < float32.length; i++) {
-        int16[i] = Math.max(-32768, Math.min(32767, Math.floor(float32[i] * 32767)));
-      }
-      const bytes = new Uint8Array(int16.buffer);
-      let bin = "";
-      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-      sendWS({ type: "user.audio_pcm", pcm_b64: btoa(bin), workspace_path: els.fixtureSelect.value });
-    };
-    src.connect(scriptNode);
-    scriptNode.connect(audioCtx.destination);
+    if (audioCtx.audioWorklet) {
+      await audioCtx.audioWorklet.addModule("/static/pcm-worklet.js");
+      scriptNode = new AudioWorkletNode(audioCtx, "pcm-20ms-processor");
+      scriptNode.port.onmessage = (ev) => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(ev.data);
+        }
+      };
+      src.connect(scriptNode);
+    } else {
+      scriptNode = audioCtx.createScriptProcessor(1024, 1, 1);
+      scriptNode.onaudioprocess = (e) => {
+        const float32 = e.inputBuffer.getChannelData(0);
+        const int16 = new Int16Array(float32.length);
+        for (let i = 0; i < float32.length; i++) {
+          int16[i] = Math.max(-32768, Math.min(32767, Math.floor(float32[i] * 32767)));
+        }
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(int16.buffer);
+        }
+      };
+      src.connect(scriptNode);
+      scriptNode.connect(audioCtx.destination);
+    }
     els.btnMic.textContent = "Stop Mic";
-    els.indListening.textContent = "Listening: live mic";
+    els.indListening.textContent = "Listening: live mic (20ms)";
     els.indListening.className = "ind active";
   } catch (err) {
     appendSystemMessage(`Microphone unavailable (${err.message}); use WAV upload or text input.`);

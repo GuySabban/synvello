@@ -9,7 +9,7 @@ from typing import Any
 
 import aiosqlite
 
-from synvello.events.types import AuditEntry, TaskRecord
+from synvello.events.types import AuditEntry, TaskRecord, TaskState
 
 
 class MemoryStore:
@@ -60,6 +60,8 @@ class MemoryStore:
                 allowed INTEGER NOT NULL,
                 reason TEXT NOT NULL,
                 metadata_json TEXT NOT NULL,
+                prev_hash TEXT NOT NULL DEFAULT '',
+                entry_hash TEXT NOT NULL DEFAULT '',
                 timestamp REAL NOT NULL
             );
             CREATE TABLE IF NOT EXISTS preferences (
@@ -128,14 +130,56 @@ class MemoryStore:
         )
         await self._conn.commit()
 
+    async def load_tasks(self, limit: int = 200) -> list[TaskRecord]:
+        if self._conn is None:
+            return []
+        cursor = await self._conn.execute(
+            "SELECT payload_json FROM tasks ORDER BY updated_at DESC LIMIT ?",
+            (limit,),
+        )
+        rows = await cursor.fetchall()
+        tasks: list[TaskRecord] = []
+        for (payload_json,) in reversed(rows):
+            try:
+                tasks.append(TaskRecord.model_validate_json(payload_json))
+            except Exception:
+                continue
+        return tasks
+
+    async def mark_interrupted_tasks(self) -> int:
+        """Mark non-terminal tasks left over from a prior process crash/restart as failed."""
+        if self._conn is None:
+            return 0
+        non_terminal = ("created", "queued", "running", "steering_requested", "cancelling")
+        cursor = await self._conn.execute(
+            "SELECT task_id, payload_json FROM tasks WHERE state IN (?, ?, ?, ?, ?)",
+            non_terminal,
+        )
+        rows = await cursor.fetchall()
+        now = time.time()
+        count = 0
+        for task_id, payload_json in rows:
+            try:
+                task = TaskRecord.model_validate_json(payload_json)
+            except Exception:
+                continue
+            task.state = TaskState.FAILED
+            task.error = "Interrupted by server restart"
+            task.progress = "Failed: Interrupted by server restart"
+            task.updated_at = now
+            task.completed_at = now
+            await self.upsert_task(task)
+            count += 1
+        return count
+
     async def save_audit(self, entry: AuditEntry) -> None:
         if self._conn is None:
             return
         await self._conn.execute(
             """
             INSERT OR IGNORE INTO audit_log
-            (entry_id, session_id, task_id, task_revision, action, tool_name, target, allowed, reason, metadata_json, timestamp)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (entry_id, session_id, task_id, task_revision, action, tool_name, target, allowed, reason, metadata_json, prev_hash, entry_hash, timestamp)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 entry.entry_id,
@@ -148,6 +192,8 @@ class MemoryStore:
                 1 if entry.allowed else 0,
                 entry.reason,
                 json.dumps(entry.metadata),
+                entry.prev_hash,
+                entry.entry_hash,
                 entry.timestamp,
             ),
         )

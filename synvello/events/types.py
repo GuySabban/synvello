@@ -71,12 +71,12 @@ class TaskPermissions(BaseModel):
     workspace_root: str
     mode: PermissionMode = PermissionMode.READ_ONLY
     allowed_tools: list[str] = Field(
-        default_factory=lambda: ["list_dir", "read_file", "search"]
+        default_factory=lambda: ["list_dir", "read_file", "search", "validate_syntax"]
     )
     allow_write_file: bool = False
     allow_run_command: bool = False
     command_allowlist: list[str] = Field(
-        default_factory=lambda: ["python3", "pytest", "ls", "cat", "head", "tail"]
+        default_factory=lambda: ["ls", "cat", "head", "tail"]
     )
 
     def downgrade_to_read_only(self) -> None:
@@ -84,10 +84,12 @@ class TaskPermissions(BaseModel):
         self.allow_write_file = False
         self.allow_run_command = False
         self.allowed_tools = [
-            t for t in self.allowed_tools if t in {"list_dir", "read_file", "search"}
+            t
+            for t in self.allowed_tools
+            if t in {"list_dir", "read_file", "search", "validate_syntax"}
         ]
         if not self.allowed_tools:
-            self.allowed_tools = ["list_dir", "read_file", "search"]
+            self.allowed_tools = ["list_dir", "read_file", "search", "validate_syntax"]
 
 
 class TaskFinding(BaseModel):
@@ -116,6 +118,8 @@ class TaskRecord(BaseModel):
     result_summary: str | None = None
     error: str | None = None
     delivered_revision: int | None = None
+    steer_revision: int = 0
+    applied_steer_revision: int = 0
     backend_label: str = "unknown"
     created_at: float = Field(default_factory=time.time)
     updated_at: float = Field(default_factory=time.time)
@@ -136,6 +140,8 @@ class AuditEntry(BaseModel):
     allowed: bool
     reason: str
     metadata: dict[str, Any] = Field(default_factory=dict)
+    prev_hash: str = ""
+    entry_hash: str = ""
 
 
 class EventType(str, Enum):
