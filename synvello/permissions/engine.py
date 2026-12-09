@@ -481,6 +481,26 @@ class PermissionEngine:
                 )
                 return path_decision
             resolved = path_decision.resolved_path
+            if resolved is not None and tool_name in {"read_file", "write_file", "validate_syntax"}:
+                name_lower = resolved.name.lower()
+                suffix_lower = resolved.suffix.lower()
+                is_example_env = name_lower in {".env.example", ".env.sample", ".env.template"}
+                if not is_example_env and (
+                    name_lower in SENSITIVE_FILENAMES
+                    or suffix_lower in SENSITIVE_EXTENSIONS
+                ):
+                    reason = f"Access to sensitive credential/key file denied: {resolved.name}"
+                    self._record_audit(
+                        session_id=task.session_id,
+                        task_id=task.task_id,
+                        task_revision=task.revision,
+                        action="tool.denied",
+                        tool_name=tool_name,
+                        target=str(resolved),
+                        allowed=False,
+                        reason=reason,
+                    )
+                    return AuthorizationDecision(allowed=False, reason=reason)
 
         self._record_audit(
             session_id=task.session_id,

@@ -153,6 +153,15 @@ class SynvelloRuntime:
                 except asyncio.QueueEmpty:
                     pass
             await self._event_queue.put(event)
+        elif event.type == EventType.ASSISTANT_TEXT_DONE:
+            # Keep ASSISTANT_TEXT_DONE on the same FIFO queue as ASSISTANT_TEXT_DELTA so
+            # completion can never overtake queued text deltas, while never dropping it.
+            if self._event_queue.full():
+                try:
+                    self._event_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            await self._event_queue.put(event)
         else:
             # Control, lifecycle, permission, and error events are NEVER dropped
             await self._control_queue.put(event)
@@ -642,7 +651,7 @@ class SynvelloRuntime:
                     f"not {expected_revision}"
                 )
             if stale_reason is not None:
-                entry = AuditEntry(
+                entry = self.permissions.audit_event(
                     session_id=task.session_id,
                     task_id=task.task_id,
                     task_revision=task.revision,
@@ -652,8 +661,6 @@ class SynvelloRuntime:
                     allowed=False,
                     reason=stale_reason,
                 )
-                self.permissions._audit_log.append(entry)
-                self.persist_audit_entry(entry)
                 await self._emit(
                     RuntimeEvent(
                         type=EventType.PERMISSION_DENIED,
@@ -666,7 +673,7 @@ class SynvelloRuntime:
                 )
                 raise PermissionError(stale_reason)
 
-            entry = AuditEntry(
+            self.permissions.audit_event(
                 session_id=task.session_id,
                 task_id=task.task_id,
                 task_revision=task.revision,
@@ -676,8 +683,6 @@ class SynvelloRuntime:
                 allowed=True,
                 reason=f"Explicit approval granted for mode={task.permissions.mode.value}",
             )
-            self.permissions._audit_log.append(entry)
-            self.persist_audit_entry(entry)
             await self._enqueue_task(task)
         return task
 

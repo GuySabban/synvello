@@ -72,6 +72,18 @@ class MemoryStore:
             """
         )
         await self._conn.commit()
+        # Migrate pre-existing audit_log tables created before hash-chaining columns existed
+        async with self._conn.execute("PRAGMA table_info(audit_log)") as cur:
+            cols = {row[1] for row in await cur.fetchall()}
+        if "prev_hash" not in cols:
+            await self._conn.execute(
+                "ALTER TABLE audit_log ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''"
+            )
+        if "entry_hash" not in cols:
+            await self._conn.execute(
+                "ALTER TABLE audit_log ADD COLUMN entry_hash TEXT NOT NULL DEFAULT ''"
+            )
+        await self._conn.commit()
 
     async def close(self) -> None:
         if self._conn is not None:
