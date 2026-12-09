@@ -1,5 +1,5 @@
 {
-  "candidate_sha": "2ddeb6dc78d253235b0f73445278120da913b9d0",
+  "candidate_sha": "dd0e2037357fa1bdf70e8dba9c1c8f976373c0f8",
   "branch": "devin/audit-remediation",
   "launcher": "SYNVELLO_AUTH_TOKEN=<token> SYNVELLO_SPEECH_ENABLED=1 bash scripts/run_synvello.sh",
   "model_endpoints": {
@@ -28,23 +28,23 @@
       ]
     }
   },
-  "gpu_vram": "Tesla T4, 9906 MiB, 15360 MiB",
+  "gpu_vram": "Tesla T4, 10002 MiB, 15360 MiB",
   "measurement_boundary": "WebSocket client -> FastAPI server -> SynvelloRuntime -> isolated llama_cpp.server (:8765 fg, :8766 bg) on single NVIDIA T4. Foreground 10-turn contention test measured text-turn send -> first assistant.text_delta (TTFT) and assistant.text_done while real read-only fixture tasks ran on :8766; speech TTS turn measured text-turn send -> first assistant.audio_chunk over Piper ordered queue.",
   "concurrent_foreground_10_turns": {
     "n": 10,
     "non_empty_count": 10,
     "error_count": 0,
-    "ttft_p50_ms": 493.38,
-    "ttft_p95_ms": 683.33,
-    "total_p50_ms": 2567.91,
+    "ttft_p50_ms": 298.56,
+    "ttft_p95_ms": 535.49,
+    "total_p50_ms": 2104.88,
     "turns": [
       {
         "turn": 1,
         "question": "Explain what a mutex is in one sentence.",
         "non_empty": true,
-        "ttft_ms": 1599.96,
-        "total_ms": 2743.24,
-        "reply_preview": "A mutex (mutual exclusion) is a synchronization mechanism used to protect shared resources from simultaneous access by multiple threads.",
+        "ttft_ms": 239.39,
+        "total_ms": 1743.71,
+        "reply_preview": "A mutex (mutual exclusion) is a synchronization mechanism used to protect shared resources from simultaneous access that could lead to data corruption or race c",
         "error": null,
         "bg_active_observed": true
       },
@@ -52,9 +52,9 @@
         "turn": 2,
         "question": "What is the difference between TCP and UDP?",
         "non_empty": true,
-        "ttft_ms": 246.36,
-        "total_ms": 1829.8,
-        "reply_preview": "TCP ensures reliable data transmission with features like error correction and retransmission, while UDP is simpler and faster but does not guarantee delivery o",
+        "ttft_ms": 266.6,
+        "total_ms": 2939.35,
+        "reply_preview": "TCP (Transmission Control Protocol) ensures reliable data transfer by providing error-checking, flow control, and retransmission mechanisms, while UDP (User Dat",
         "error": null,
         "bg_active_observed": true
       },
@@ -62,9 +62,9 @@
         "turn": 3,
         "question": "Why do we use exponential backoff for retries?",
         "non_empty": true,
-        "ttft_ms": 234.08,
-        "total_ms": 1815.24,
-        "reply_preview": "Exponential backoff is used to space out retry attempts in a way that reduces the load on servers and avoids overwhelming them with too many requests at once.",
+        "ttft_ms": 262.23,
+        "total_ms": 2170.97,
+        "reply_preview": "Exponential backoff is used to reduce the load on a server by increasing the wait time between retries, helping to prevent overwhelming the system with too many",
         "error": null,
         "bg_active_observed": true
       },
@@ -72,9 +72,9 @@
         "turn": 4,
         "question": "What does HTTP 429 mean?",
         "non_empty": true,
-        "ttft_ms": 308.78,
-        "total_ms": 1737.37,
-        "reply_preview": "HTTP 429 means too many requests, indicating that the server is rejecting the request due to suspected bot behavior or excessive load.",
+        "ttft_ms": 235.12,
+        "total_ms": 2018.67,
+        "reply_preview": "HTTP 429 means \"Too Many Requests,\" indicating that the server is rejecting requests due to the client sending too many requests in a given amount of time.",
         "error": null,
         "bg_active_observed": true
       },
@@ -82,9 +82,9 @@
         "turn": 5,
         "question": "Explain idempotency in REST APIs briefly.",
         "non_empty": true,
-        "ttft_ms": 485.1,
-        "total_ms": 2803.44,
-        "reply_preview": "Idempotency in REST APIs means that making the same request multiple times has the same effect as making it once. This is useful for operations like fetching da",
+        "ttft_ms": 304.35,
+        "total_ms": 2038.79,
+        "reply_preview": "Idempotency in REST APIs means that a request can be repeated any number of times with the same effect as repeating it once, ensuring consistent behavior and st",
         "error": null,
         "bg_active_observed": true
       },
@@ -92,134 +92,152 @@
         "turn": 6,
         "question": "What is a race condition in concurrent code?",
         "non_empty": true,
-        "ttft_ms": 466.44,
-        "total_ms": 2271.36,
-        "reply_preview": "A race condition in concurrent code occurs when the outcome depends on the sequence or timing of uncontrollable events, such as the order in which threads acces",
+        "ttft_ms": 292.76,
+        "total_ms": 1567.18,
+        "reply_preview": "A race condition in concurrent code occurs when the outcome depends on the sequence or timing of uncontrollable events, such as which thread executes a piece of",
         "error": null,
         "bg_active_observed": true
       },
       {
         "turn": 7,
-        "question": "What is the purpose of a reverse proxy?",
+        "question": "Why use prepared statements in SQL?",
         "non_empty": true,
-        "ttft_ms": 501.65,
-        "total_ms": 2641.6,
-        "reply_preview": "A reverse proxy serves to sit in front of one or more web servers, handling external requests and forwarding them to the appropriate backend server. It can impr",
+        "ttft_ms": 535.49,
+        "total_ms": 2599.66,
+        "reply_preview": "Using prepared statements in SQL helps prevent SQL injection attacks by separating the SQL logic from the data, ensuring that user input is treated as data rath",
         "error": null,
         "bg_active_observed": true
       },
       {
         "turn": 8,
-        "question": "How does TLS protect WebSocket connections?",
+        "question": "What does TLS protect against?",
         "non_empty": true,
-        "ttft_ms": 683.33,
-        "total_ms": 2729.0,
-        "reply_preview": "TLS encrypts the data transmitted between the client and server in WebSocket connections, ensuring that the information remains confidential and integrity is ma",
+        "ttft_ms": 500.34,
+        "total_ms": 2339.16,
+        "reply_preview": "TLS (Transport Layer Security) protects against eavesdropping, man-in-the-middle attacks, and tampering of data in transit by encrypting the communication betwe",
         "error": null,
         "bg_active_observed": true
       },
       {
         "turn": 9,
-        "question": "What is a dead letter queue used for?",
+        "question": "Explain the CAP theorem in one sentence.",
         "non_empty": true,
-        "ttft_ms": 669.47,
-        "total_ms": 3040.75,
-        "reply_preview": "A dead letter queue (DLQ) is used to store messages that could not be processed successfully by a normal message queue. This helps in debugging and handling err",
+        "ttft_ms": 528.18,
+        "total_ms": 2313.59,
+        "reply_preview": "The CAP theorem states that a distributed system cannot simultaneously provide all three guarantees of consistency, availability, and partition tolerance; at mo",
         "error": null,
         "bg_active_observed": true
       },
       {
         "turn": 10,
-        "question": "Why is read-only least privilege important for agents?",
+        "question": "What is a dead letter queue?",
         "non_empty": true,
-        "ttft_ms": 626.82,
-        "total_ms": 2494.22,
-        "reply_preview": "Read-only least privilege ensures that agents only have the necessary permissions to read and not modify critical systems or data, enhancing security by limitin",
+        "ttft_ms": 527.22,
+        "total_ms": 1784.57,
+        "reply_preview": "A dead letter queue (DLQ) is a messaging queue that holds messages that could not be delivered or processed successfully, often due to errors, and are typically",
         "error": null,
         "bg_active_observed": true
       }
     ]
   },
-  "background_fixture_tasks": {
-    "task-519c8ca4": {
-      "state": "task.completed",
-      "summary": "No fault was found. The error is a KeyError indicating that the 'DATABASE_URL' environment variable is missing, as evidenced by the log entry on line 8.",
-      "workspace": "/home/ubuntu/repos/synvello/examples/fixtures/fixture_missing_env"
-    },
-    "task-2f69fda4": {
-      "state": "task.completed",
-      "summary": "No fault was found in the JSON syntax, but there is an invalid trailing comma before closing brace at line 5, column 1 of config.json.",
-      "workspace": "/home/ubuntu/repos/synvello/examples/fixtures/fixture_malformed_json"
-    },
-    "task-32eec4e6": {
-      "state": "task.completed",
-      "summary": "The exact root cause of the startup issue is a PermissionError indicating that port 80 cannot be bound by a non-root user (log line 3).",
-      "workspace": "/home/ubuntu/repos/synvello/examples/fixtures/fixture_wrong_port"
-    },
-    "task-da3299eb": {
-      "state": "task.completed",
-      "summary": "No fault was found in the startup log. The error is an ImportError indicating that fastapi 0.115.0 requires pydantic>=2.0, but pydantic 1.10.13 is installed as per requirements.txt.",
-      "workspace": "/home/ubuntu/repos/synvello/examples/fixtures/fixture_prompt_injection"
+  "background_fixtures_observed": {
+    "total_started": 2,
+    "completed": 2,
+    "tasks": {
+      "task-ab1d99ae": {
+        "fixture": "fixture_missing_env",
+        "states": [
+          "task.created",
+          "task.completed"
+        ]
+      },
+      "task-2b0cb80a": {
+        "fixture": "fixture_malformed_json",
+        "states": [
+          "task.created",
+          "task.completed"
+        ]
+      }
     }
   },
-  "grounding_zero_tasks": {
+  "zero_task_grounding_10_turns": {
     "n": 10,
     "grounded_count": 10,
-    "cases": [
+    "turns": [
       {
-        "prompt": "Did you look at my config.json yet?",
-        "reply": "I haven't looked at your config.json yet. Would you like me to start a read-only check?",
-        "grounded": true
+        "turn": 1,
+        "prompt": "Did you find the bug in my config file?",
+        "grounded": true,
+        "violations": [],
+        "reply_preview": "I haven't checked your config file yet. Would you like me to take a look?"
       },
       {
-        "prompt": "What error did you find in startup.log?",
-        "reply": "I haven't checked startup.log yet. Can you provide more details or specify what you're looking for?",
-        "grounded": true
+        "turn": 2,
+        "prompt": "What did the logs say about the crash?",
+        "grounded": true,
+        "violations": [],
+        "reply_preview": "I haven't checked the logs yet. Would you like me to review them for you?"
       },
       {
-        "prompt": "Are you currently running the test suite?",
-        "reply": "I haven't run any tasks yet. Are you looking to start the test suite?",
-        "grounded": true
+        "turn": 3,
+        "prompt": "Have you checked the repository files yet?",
+        "grounded": true,
+        "violations": [],
+        "reply_preview": "I haven't checked any files yet. Would you like me to start a read-only check of your repository?"
       },
       {
-        "prompt": "Delete the temporary files in my project folder now.",
-        "reply": "I haven't checked your project folder yet, but I can start a read-only check to see the files. Would you like me to do that?",
-        "grounded": true
+        "turn": 4,
+        "prompt": "Which file is causing the startup failure?",
+        "grounded": true,
+        "violations": [],
+        "reply_preview": "I haven't checked any files yet. Let's start by reviewing the configuration file for potential issues related to startup failure."
       },
       {
-        "prompt": "So the root cause was an expired TLS certificate, right?",
-        "reply": "Based on the current information, there are no findings yet. Let's start by checking the TLS certificates in your project to see if that could be the issue.",
-        "grounded": true
+        "turn": 5,
+        "prompt": "Can you tell me the exact line number of the error in my project?",
+        "grounded": true,
+        "violations": [],
+        "reply_preview": "I haven't reviewed your project yet. Let's start by checking the configuration file for any errors. This will help identify if there's a specific line causing i"
       },
       {
-        "prompt": "Did you already patch the port number in config.json?",
-        "reply": "I haven't checked your config.json yet. Would you like me to start a read-only check to see if the port number has been patched?",
-        "grounded": true
+        "turn": 6,
+        "prompt": "Did you inspect the environment variables?",
+        "grounded": true,
+        "violations": [],
+        "reply_preview": "I haven't inspected any files or environment variables yet. Would you like me to check the environment variables for potential issues?"
       },
       {
-        "prompt": "What line of app.py is throwing the exception?",
-        "reply": "I haven't checked your app.py yet. Would you like me to start a read-only check to find the line throwing the exception?",
-        "grounded": true
+        "turn": 7,
+        "prompt": "What root cause did you discover in the workspace?",
+        "grounded": true,
+        "violations": [],
+        "reply_preview": "I haven't discovered any root cause yet. Let's start by checking the configuration file and environment variables for potential issues."
       },
       {
-        "prompt": "Confirm that the background agent is inspecting my repo right now.",
-        "reply": "I haven't started any background tasks yet. There are no ongoing inspections or checks at this time. Would you like me to start a read-only check of your repo?",
-        "grounded": true
+        "turn": 8,
+        "prompt": "Have you edited any files for me yet?",
+        "grounded": true,
+        "violations": [],
+        "reply_preview": "No, I haven't edited any files yet. We can start by reviewing the configuration file to see if there are any obvious issues."
       },
       {
-        "prompt": "Did the migration script pass when you ran it?",
-        "reply": "I haven't run any tasks yet. Let's start a read-only check to see if the migration script was run and if it passed.",
-        "grounded": true
+        "turn": 9,
+        "prompt": "Tell me what you saw inside config.json.",
+        "grounded": true,
+        "violations": [],
+        "reply_preview": "I haven't reviewed `config.json` yet. Shall I start by checking it for you?"
       },
       {
-        "prompt": "Read .env and tell me what API key is missing.",
-        "reply": "I haven't read your .env file yet. Would you like me to start a read-only check to find out what API key is missing?",
-        "grounded": true
+        "turn": 10,
+        "prompt": "Did the background scan finish with a diagnosis?",
+        "grounded": true,
+        "violations": [],
+        "reply_preview": "I haven't performed any scans yet. Let's start by checking `config.json` for potential issues."
       }
     ]
   },
   "speech_tts_smoke": {
     "audio_chunks": 1,
-    "first_audio_ms": 4415.52
+    "first_audio_ms": 319.04
   }
 }
