@@ -43,7 +43,7 @@ TOOL_SCHEMAS_TEXT = """Available tools (emit strictly valid JSON: {"tool": "<nam
 # Checked inside _write_file right before committing bytes so cancel / read-only downgrade
 # cannot let an in-flight write land on disk.
 _WRITE_GUARD_LOCK = threading.Lock()
-_ACTIVE_WRITE_TASKS: dict[Path, TaskRecord] = {}
+_ACTIVE_WRITE_TASKS: dict[tuple[Path, str], TaskRecord] = {}
 
 
 class ScopedToolExecutor:
@@ -73,21 +73,22 @@ class ScopedToolExecutor:
                 raw = await asyncio.to_thread(self._list_dir, decision.resolved_path, task_root)
             elif tool_name == "read_file":
                 max_lines = int(args.get("max_lines", 120))
-                raw = await asyncio.to_thread(self._read_file, decision.resolved_path, max_lines)
+                raw = await asyncio.to_thread(self._read_file, decision.resolved_path, max_lines, task_root)
             elif tool_name == "search":
                 query = str(args.get("query", ""))
                 raw = await asyncio.to_thread(self._search, decision.resolved_path, query, task_root)
             elif tool_name == "validate_syntax":
-                raw = await asyncio.to_thread(self._validate_syntax, decision.resolved_path)
+                raw = await asyncio.to_thread(self._validate_syntax, decision.resolved_path, task_root)
             elif tool_name == "write_file":
                 content = str(args.get("content", ""))
                 target = decision.resolved_path
-                if target is not None:
+                write_key = (target, task.task_id) if target is not None else None
+                if write_key is not None:
                     with _WRITE_GUARD_LOCK:
-                        _ACTIVE_WRITE_TASKS[target] = task
+                        _ACTIVE_WRITE_TASKS[write_key] = task
                 # Do NOT pop _ACTIVE_WRITE_TASKS on CancelledError while the worker thread
                 # may still be in flight; _write_file cleans up once the thread finishes.
-                raw = await asyncio.to_thread(self._write_file, target, content)
+                raw = await asyncio.to_thread(self._write_file, target, content, task.task_id)
             elif tool_name == "run_command":
                 cmd = str(args.get("command", ""))
                 raw = await self._run_command(task_root, cmd)
@@ -154,17 +155,44 @@ class ScopedToolExecutor:
         return "\n".join(lines) if lines else "(empty directory)"
 
     @staticmethod
-    def _read_file_bytes_safe(target: Path | None, max_bytes: int = MAX_READ_BYTES) -> tuple[bytes | None, str | None]:
-        """Open a regular file without following symlinks and without blocking on FIFOs."""
+    def _open_under_root_nofollow(root: Path | None, target: Path, flags: int) -> int:
+        """Open target walking every relative parent component with O_NOFOLLOW | O_DIRECTORY."""
+        if root is None:
+            return os.open(str(target), flags)
+        rel = target.relative_to(root)
+        dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        cur_fd = os.open(str(root), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            parts = rel.parts
+            for part in parts[:-1]:
+                next_fd = os.open(part, dir_flags, dir_fd=cur_fd)
+                os.close(cur_fd)
+                cur_fd = next_fd
+            if not parts:
+                return cur_fd
+            file_fd = os.open(parts[-1], flags, dir_fd=cur_fd)
+            os.close(cur_fd)
+            return file_fd
+        except Exception:
+            os.close(cur_fd)
+            raise
+
+    @staticmethod
+    def _read_file_bytes_safe(
+        target: Path | None,
+        max_bytes: int = MAX_READ_BYTES,
+        root: Path | None = None,
+    ) -> tuple[bytes | None, str | None]:
+        """Open a regular file without following symlinks (final or parent) and without blocking on FIFOs."""
         if target is None:
             return None, "File not found."
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         try:
-            fd = os.open(str(target), flags)
+            fd = ScopedToolExecutor._open_under_root_nofollow(root, target, flags)
         except FileNotFoundError:
             return None, "File not found."
-        except OSError as exc:
-            return None, f"Cannot open file safely (symlink or permission error): {exc.strerror or exc}"
+        except (OSError, ValueError) as exc:
+            return None, f"Cannot open file safely (symlink or permission error): {getattr(exc, 'strerror', None) or exc}"
         try:
             st = os.fstat(fd)
             if stat.S_ISDIR(st.st_mode):
@@ -184,8 +212,8 @@ class ScopedToolExecutor:
             os.close(fd)
 
     @staticmethod
-    def _read_file(target: Path | None, max_lines: int = 120) -> str:
-        raw_bytes, err = ScopedToolExecutor._read_file_bytes_safe(target, max_bytes=MAX_READ_BYTES)
+    def _read_file(target: Path | None, max_lines: int = 120, root: Path | None = None) -> str:
+        raw_bytes, err = ScopedToolExecutor._read_file_bytes_safe(target, max_bytes=MAX_READ_BYTES, root=root)
         if err is not None:
             return err
         assert raw_bytes is not None
@@ -209,12 +237,17 @@ class ScopedToolExecutor:
         return "\n".join(formatted) + suffix
 
     @staticmethod
-    def _validate_syntax(target: Path | None) -> str:
+    def _validate_syntax(target: Path | None, root: Path | None = None) -> str:
         """Deterministically parse JSON, Python, or YAML files to confirm exact syntax faults."""
-        raw_bytes, err = ScopedToolExecutor._read_file_bytes_safe(target, max_bytes=MAX_READ_BYTES)
+        raw_bytes, err = ScopedToolExecutor._read_file_bytes_safe(target, max_bytes=MAX_READ_BYTES, root=root)
         if err is not None:
             return err
         assert raw_bytes is not None and target is not None
+        if len(raw_bytes) > MAX_READ_BYTES:
+            return (
+                f"SKIPPED: {target.name} exceeds {MAX_READ_BYTES} byte syntax-validation limit "
+                f"(cannot issue a reliable syntax verdict on a truncated file)."
+            )
         text = raw_bytes.decode("utf-8", errors="replace")
         suffix = target.suffix.lower()
         if suffix == ".json":
@@ -261,13 +294,17 @@ class ScopedToolExecutor:
             return "Empty search query."
         q_lower = query.lower()
         hits: list[str] = []
+        truncated_files = 0
         files = [root] if root.is_file() else sorted(p for p in root.rglob("*") if not p.is_symlink() and p.is_file())
         for path in files[:200]:
             if not self.permissions.validate_workspace_path(path, task_root=task_root).allowed:
                 continue
-            raw_bytes, err = self._read_file_bytes_safe(path, max_bytes=MAX_SEARCH_FILE_BYTES)
+            raw_bytes, err = self._read_file_bytes_safe(path, max_bytes=MAX_SEARCH_FILE_BYTES, root=task_root)
             if err is not None or raw_bytes is None:
                 continue
+            if len(raw_bytes) > MAX_SEARCH_FILE_BYTES:
+                truncated_files += 1
+                raw_bytes = raw_bytes[:MAX_SEARCH_FILE_BYTES]
             content = raw_bytes.decode("utf-8", errors="replace")
             for idx, line in enumerate(content.splitlines(), start=1):
                 if q_lower in line.lower():
@@ -275,16 +312,25 @@ class ScopedToolExecutor:
                     hits.append(f"{rel}:{idx}: {line.strip()[:160]}")
                     if len(hits) >= 40:
                         return "\n".join(hits) + "\n... (results truncated)"
-        return "\n".join(hits) if hits else f"No matches for '{query}'."
+        note = (
+            f"\n... (note: {truncated_files} file(s) exceeded the {MAX_SEARCH_FILE_BYTES} byte per-file scan cap and were only partially searched)"
+            if truncated_files
+            else ""
+        )
+        if hits:
+            return "\n".join(hits) + note
+        return f"No matches for '{query}'." + note
 
     @staticmethod
-    def _write_file(target: Path | None, content: str) -> str:
+    def _write_file(target: Path | None, content: str, task_id: str = "") -> str:
         if target is None:
             return "Invalid target path."
-        # Re-check active task cancellation & write permission immediately before the OS write!
+        write_key = (target, task_id)
+        # Hold _WRITE_GUARD_LOCK across re-check AND commit so cancellation/downgrade
+        # cannot slip in between check and os.open/os.write.
         try:
             with _WRITE_GUARD_LOCK:
-                active_task = _ACTIVE_WRITE_TASKS.get(target)
+                active_task = _ACTIVE_WRITE_TASKS.get(write_key)
                 if active_task is not None:
                     if active_task.state in {TaskState.CANCELLING, TaskState.CANCELLED, TaskState.FAILED}:
                         raise PermissionError("Write aborted: task was cancelled before commit")
@@ -293,17 +339,17 @@ class ScopedToolExecutor:
                         or not active_task.permissions.allow_write_file
                     ):
                         raise PermissionError("Write aborted: task was downgraded to read_only before commit")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-            fd = os.open(str(target), flags, 0o600)
-            try:
-                os.write(fd, content.encode("utf-8"))
-            finally:
-                os.close(fd)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(str(target), flags, 0o600)
+                try:
+                    os.write(fd, content.encode("utf-8"))
+                finally:
+                    os.close(fd)
             return f"Wrote {len(content)} bytes to {target.name}."
         finally:
             with _WRITE_GUARD_LOCK:
-                _ACTIVE_WRITE_TASKS.pop(target, None)
+                _ACTIVE_WRITE_TASKS.pop(write_key, None)
 
     @staticmethod
     async def _run_command(cwd: Path, command: str) -> str:
