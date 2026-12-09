@@ -353,7 +353,9 @@ class ScopedToolExecutor:
                     raise PermissionError("Refused to write to symlink or non-regular file.")
                 if not os.access(target, os.W_OK):
                     raise PermissionError(f"Refused to overwrite read-only file: {target.name}")
-                file_mode = stat.S_IMODE(st.st_mode)
+                # Preserve owner execute bit on scripts while keeping owner-only permissions (0600/0700)
+                # so sibling temp-file replacement never grants access to another group.
+                file_mode = 0o600 | (stat.S_IMODE(st.st_mode) & 0o100)
             except FileNotFoundError:
                 pass
             fd, tmp_path = tempfile.mkstemp(prefix=".synvello-tmp-", dir=str(target.parent))

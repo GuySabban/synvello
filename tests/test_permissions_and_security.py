@@ -307,3 +307,26 @@ def test_inflight_write_aborts_on_cancel_or_readonly_downgrade(tmp_path: Path) -
     with pytest.raises(PermissionError, match="read_only"):
         ScopedToolExecutor._write_file(target, "SHOULD_NOT_LAND")
     assert not target.exists()
+
+
+def test_write_file_rejects_readonly_file_and_preserves_owner_exec_only(tmp_path: Path) -> None:
+    """_write_file must refuse to overwrite a read-only file and keep owner-only permissions (0600/0700) on edits."""
+    import os
+    import stat
+
+    ro = tmp_path / "readonly.txt"
+    ro.write_text("ORIGINAL")
+    os.chmod(ro, 0o444)
+    try:
+        with pytest.raises(PermissionError, match="read-only"):
+            ScopedToolExecutor._write_file(ro, "OVERWRITTEN")
+        assert ro.read_text() == "ORIGINAL"
+    finally:
+        os.chmod(ro, 0o644)
+
+    script = tmp_path / "run.sh"
+    script.write_text("#!/bin/sh\necho old\n")
+    os.chmod(script, 0o755)
+    ScopedToolExecutor._write_file(script, "#!/bin/sh\necho new\n")
+    assert script.read_text() == "#!/bin/sh\necho new\n"
+    assert stat.S_IMODE(os.stat(script).st_mode) == 0o700
