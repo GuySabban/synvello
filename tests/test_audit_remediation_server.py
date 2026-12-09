@@ -217,3 +217,25 @@ def test_audit_log_hash_chain_integrity(tmp_path: Path) -> None:
     assert len(e1.entry_hash) == 64
     assert e2.prev_hash == e1.entry_hash
     assert e2.entry_hash != e1.entry_hash
+
+
+def test_generated_token_file_enforces_0600_and_isolates_ports(tmp_path: Path) -> None:
+    import stat
+    from synvello.server.app import _write_generated_token_file
+
+    # Pre-create a world-readable token file for port 8081 to verify fchmod tightens it to 0600
+    pre = tmp_path / ".auth_token.8081"
+    pre.write_text("old-token\n")
+    os.chmod(pre, 0o644)
+
+    cfg1 = SynvelloConfig(port=8081, db_path=tmp_path / "a.db", auth_token="tok-8081")
+    cfg2 = SynvelloConfig(port=8082, db_path=tmp_path / "b.db", auth_token="tok-8082")
+
+    f1 = _write_generated_token_file(cfg1)
+    f2 = _write_generated_token_file(cfg2)
+
+    assert f1 != f2
+    assert f1.read_text().strip() == "tok-8081"
+    assert f2.read_text().strip() == "tok-8082"
+    assert stat.S_IMODE(os.stat(f1).st_mode) == 0o600
+    assert stat.S_IMODE(os.stat(f2).st_mode) == 0o600

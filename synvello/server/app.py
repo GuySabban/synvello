@@ -726,6 +726,18 @@ def _list_fixtures(root: Path) -> list[dict[str, str]]:
     ]
 
 
+def _write_generated_token_file(cfg: SynvelloConfig) -> Path:
+    token_file = Path(cfg.db_path).resolve().parent / f".auth_token.{cfg.port}"
+    token_file.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(token_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, (cfg.auth_token + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+    return token_file
+
+
 def main() -> None:
     cfg = SynvelloConfig()
     print(f"[synvello] Listening on http://{cfg.host}:{cfg.port}/")
@@ -734,14 +746,7 @@ def main() -> None:
             "[synvello] Auth enabled using SYNVELLO_AUTH_TOKEN (pass ?token=<token> on initial browser load; token omitted from logs)."
         )
     else:
-        token_file = Path(cfg.db_path).resolve().parent / f".auth_token.{cfg.port}"
-        token_file.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(str(token_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        try:
-            os.fchmod(fd, 0o600)
-            os.write(fd, (cfg.auth_token + "\n").encode("utf-8"))
-        finally:
-            os.close(fd)
+        token_file = _write_generated_token_file(cfg)
         print(
             f"[synvello] Auth enabled with generated token saved to {token_file} (0600); "
             f"open http://{cfg.host}:{cfg.port}/?token=$(cat {token_file})"
