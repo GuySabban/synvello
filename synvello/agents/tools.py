@@ -346,15 +346,19 @@ class ScopedToolExecutor:
         try:
             ScopedToolExecutor._assert_write_still_allowed(target)
             target.parent.mkdir(parents=True, exist_ok=True)
+            file_mode = 0o600
             try:
                 st = os.lstat(target)
                 if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
                     raise PermissionError("Refused to write to symlink or non-regular file.")
+                if not os.access(target, os.W_OK):
+                    raise PermissionError(f"Refused to overwrite read-only file: {target.name}")
+                file_mode = stat.S_IMODE(st.st_mode)
             except FileNotFoundError:
                 pass
             fd, tmp_path = tempfile.mkstemp(prefix=".synvello-tmp-", dir=str(target.parent))
             try:
-                os.fchmod(fd, 0o600)
+                os.fchmod(fd, file_mode)
                 os.write(fd, content.encode("utf-8"))
             finally:
                 os.close(fd)
