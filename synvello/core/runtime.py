@@ -13,6 +13,7 @@ from typing import Any
 
 from synvello.agents.base import AgentBackend, AgentRunResult
 from synvello.config import SynvelloConfig
+from synvello.core.router import classify_intent, resolve_explicit_workspace
 from synvello.events.types import (
     AuditEntry,
     EventType,
@@ -74,9 +75,12 @@ class SynvelloRuntime:
         self._task_semaphore = asyncio.Semaphore(config.max_concurrent_tasks)
         self._subscribers: dict[str, list[EventSubscriber]] = {}
         self._global_subscribers: list[EventSubscriber] = []
+        self._control_queue: asyncio.Queue[RuntimeEvent] = asyncio.Queue()
         self._event_queue: asyncio.Queue[RuntimeEvent] = asyncio.Queue(
             maxsize=config.event_queue_size
         )
+        self._queue_wakeup: asyncio.Event = asyncio.Event()
+        self._max_stored_tasks: int = 200
         self._dispatcher_task: asyncio.Task[None] | None = None
         self._metrics: dict[str, list[float]] = {
             "cancel_ack_ms": [],
@@ -88,20 +92,35 @@ class SynvelloRuntime:
     async def start(self) -> None:
         if self.memory is not None:
             await self.memory.initialize()
+            await self.memory.mark_interrupted_tasks()
+            for task in await self.memory.load_tasks(limit=self._max_stored_tasks):
+                self._tasks[task.task_id] = task
+                self._task_handles[task.task_id] = _RunningTaskHandle()
         self._dispatcher_task = asyncio.create_task(self._dispatch_loop())
 
     async def stop(self) -> None:
         for sid in list(self._sessions):
             await self.emergency_stop(sid, reason="Runtime shutdown")
             await self.engine.stop_session(sid)
+        self._sessions.clear()
+        self._subscribers.clear()
         if self._dispatcher_task is not None:
             self._dispatcher_task.cancel()
             try:
                 await self._dispatcher_task
             except asyncio.CancelledError:
                 pass
+            self._dispatcher_task = None
         if self.memory is not None:
             await self.memory.close()
+
+    async def close_session(self, session_id: str, reason: str = "Session closed") -> None:
+        """Stop all active work for a session and release its in-memory resources."""
+        if session_id in self._sessions:
+            await self.emergency_stop(session_id, reason=reason)
+            await self.engine.stop_session(session_id)
+            self._sessions.pop(session_id, None)
+        self._subscribers.pop(session_id, None)
 
     def subscribe(self, session_id: str | None, callback: EventSubscriber) -> None:
         if session_id is None:
@@ -118,23 +137,53 @@ class SynvelloRuntime:
             if callback in subs:
                 subs.remove(callback)
 
+    _LOSSY_EVENT_TYPES = frozenset(
+        {
+            EventType.ASSISTANT_TEXT_DELTA,
+            EventType.ASSISTANT_AUDIO_CHUNK,
+            EventType.DIAGNOSTICS,
+        }
+    )
+
     async def _emit(self, event: RuntimeEvent) -> None:
-        if self._event_queue.full():
-            # Bounded queue backpressure: drop oldest non-critical diagnostic event
-            try:
-                self._event_queue.get_nowait()
-            except asyncio.QueueEmpty:
-                pass
-        await self._event_queue.put(event)
+        if event.type in self._LOSSY_EVENT_TYPES:
+            if self._event_queue.full():
+                try:
+                    self._event_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            await self._event_queue.put(event)
+        elif event.type == EventType.ASSISTANT_TEXT_DONE:
+            # Keep ASSISTANT_TEXT_DONE on the same FIFO queue as ASSISTANT_TEXT_DELTA so
+            # completion can never overtake queued text deltas, while never dropping it.
+            if self._event_queue.full():
+                try:
+                    self._event_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            await self._event_queue.put(event)
+        else:
+            # Control, lifecycle, permission, and error events are NEVER dropped
+            await self._control_queue.put(event)
+        self._queue_wakeup.set()
         # If dispatcher is not running (e.g. unit test without start()), deliver directly
         if self._dispatcher_task is None:
-            ev = self._event_queue.get_nowait()
-            await self._deliver_event(ev)
+            if not self._control_queue.empty():
+                await self._deliver_event(self._control_queue.get_nowait())
+            elif not self._event_queue.empty():
+                await self._deliver_event(self._event_queue.get_nowait())
 
     async def _dispatch_loop(self) -> None:
         while True:
-            event = await self._event_queue.get()
-            await self._deliver_event(event)
+            while not self._control_queue.empty() or not self._event_queue.empty():
+                if not self._control_queue.empty():
+                    event = self._control_queue.get_nowait()
+                else:
+                    event = self._event_queue.get_nowait()
+                await self._deliver_event(event)
+            self._queue_wakeup.clear()
+            if self._control_queue.empty() and self._event_queue.empty():
+                await self._queue_wakeup.wait()
 
     async def _deliver_event(self, event: RuntimeEvent) -> None:
         targets = list(self._global_subscribers) + list(self._subscribers.get(event.session_id, []))
@@ -344,6 +393,30 @@ class SynvelloRuntime:
                 )
             full_text = "".join(chunks).strip()
             if ctx.active_generation_id == gen_id and ctx.conversation_epoch == epoch:
+                if not full_text:
+                    err_msg = "Empty foreground generation: LLM returned zero tokens."
+                    await self._emit(
+                        RuntimeEvent(
+                            type=EventType.ERROR,
+                            session_id=session_id,
+                            conversation_epoch=epoch,
+                            generation_id=gen_id,
+                            payload={"source": "foreground_generation", "error": err_msg},
+                        )
+                    )
+                    fallback = (
+                        "I could not generate a reply because the foreground language model returned no tokens."
+                    )
+                    await self._emit(
+                        RuntimeEvent(
+                            type=EventType.ASSISTANT_TEXT_DELTA,
+                            session_id=session_id,
+                            conversation_epoch=epoch,
+                            generation_id=gen_id,
+                            payload={"delta": fallback},
+                        )
+                    )
+                    full_text = fallback
                 await self._emit(
                     RuntimeEvent(
                         type=EventType.ASSISTANT_TEXT_DONE,
@@ -380,62 +453,52 @@ class SynvelloRuntime:
         *,
         workspace_hint: str | None = None,
     ) -> list[str]:
-        """Detect natural user control commands for background tasks."""
-        lower = text.lower()
+        """Route natural user control commands via structured intent classifier."""
         notes: list[str] = []
         active_tasks = [
             t for t in self.list_tasks(session_id) if not t.state.is_terminal
         ]
+        decision = classify_intent(
+            text,
+            active_tasks,
+            self.config.workspace_root,
+            workspace_hint=workspace_hint,
+        )
 
-        # 1. Emergency / explicit cancellation (ignore negated requests like "don't cancel that task")
-        if (
-            active_tasks
-            and not re.search(r"\b(don'?t|do\s+not|dont|never|not)\s+(cancel|abort|stop)\b", lower)
-            and re.search(r"\b(cancel|abort|stop)\b.*\b(task|check|inspection|agent|that)\b", lower)
-        ):
-            target = active_tasks[-1]
-            await self.cancel_task(target.task_id, reason=f"User said: {text}")
-            notes.append(f"Cancelled task {target.task_id}.")
+        if decision.intent == "cancel" and decision.target_task_id:
+            await self.cancel_task(decision.target_task_id, reason=f"User said: {text}")
+            notes.append(f"Cancelled task {decision.target_task_id}.")
             return notes
 
-        # 2. Read-only constraint ("don't modify anything", "read only", "just tell me")
-        if active_tasks and re.search(
-            r"(don'?t modify|do not modify|don'?t change|do not change|read[- ]?only|just tell me)",
-            lower,
-        ):
-            target = active_tasks[-1]
+        if decision.intent == "readonly" and decision.target_task_id:
             await self.steer_task(
-                target.task_id,
+                decision.target_task_id,
                 instructions=text,
                 downgrade_read_only=True,
                 restart=False,
             )
             notes.append(
-                f"Task {target.task_id} downgraded to read_only by runtime before next tool call."
+                f"Task {decision.target_task_id} downgraded to read_only by runtime before next tool call."
             )
             return notes
 
-        # 3. Status inquiry ("what are you checking", "status", "progress")
-        if active_tasks and re.search(
-            r"(what (exactly )?are you checking|task status|what'?s the status|progress|how is it going)",
-            lower,
-        ):
+        if decision.intent == "status":
             for t in active_tasks:
                 notes.append(
                     f"Active task {t.task_id} (rev {t.revision}, {t.state.value}, mode={t.permissions.mode.value}): {t.progress}"
                 )
             return notes
 
-        # 4. Delegation trigger (inspect/check/find out why project isn't starting)
-        if re.search(
-            r"(open my project|find out why|check.*(project|logs|config|app)|isn'?t starting|won'?t start|diagnose)",
-            lower,
-        ):
-            workspace = workspace_hint or self._resolve_default_workspace(text)
+        if decision.intent == "delegate":
+            if decision.workspace_path is None:
+                notes.append(
+                    "NO_TASKS: Delegation requires an explicit project name or workspace selection; no task was started."
+                )
+                return notes
             task = await self.delegate_task(
                 session_id=session_id,
                 goal=text,
-                workspace_path=workspace,
+                workspace_path=decision.workspace_path,
                 mode=PermissionMode.READ_ONLY,
             )
             notes.append(
@@ -443,25 +506,19 @@ class SynvelloRuntime:
             )
             return notes
 
-        # Provide concise awareness of any running/recently completed tasks
-        for t in self.list_tasks(session_id)[-3:]:
+        # Provide concise authoritative awareness of any running/recently completed tasks
+        recent_tasks = self.list_tasks(session_id)[-3:]
+        for t in recent_tasks:
             if not t.state.is_terminal:
                 notes.append(f"Background task {t.task_id} is {t.state.value}: {t.progress}")
             elif t.state == TaskState.COMPLETED and t.result_summary:
                 notes.append(f"Completed task {t.task_id}: {t.result_summary}")
+        if not notes:
+            notes.append("NO_TASKS: No background tasks exist and no findings exist.")
         return notes
 
-    def _resolve_default_workspace(self, text: str) -> str:
-        root = self.config.workspace_root
-        if root.exists() and root.is_dir():
-            subdirs = sorted(p for p in root.iterdir() if p.is_dir())
-            lower = text.lower()
-            for sub in subdirs:
-                if sub.name.lower() in lower:
-                    return str(sub)
-            if subdirs:
-                return str(subdirs[0])
-        return str(root)
+    def _resolve_default_workspace(self, text: str) -> str | None:
+        return resolve_explicit_workspace(self.config.workspace_root, text)
 
     # --- Asynchronous Task Lifecycle Operations (assignment §7) ---
 
@@ -480,8 +537,17 @@ class SynvelloRuntime:
         ctx = self.get_session(session_id)
 
         # Validate workspace root containment before even creating task
-        path_check = self.permissions.validate_workspace_path(workspace_path)
+        path_check = self.permissions.validate_workspace_path(
+            workspace_path, disallow_global_root=True
+        )
         if not path_check.allowed or path_check.resolved_path is None:
+            self.permissions.audit_event(
+                session_id=session_id,
+                action="delegation.denied",
+                allowed=False,
+                reason=path_check.reason,
+                target=str(workspace_path),
+            )
             await self._emit(
                 RuntimeEvent(
                     type=EventType.PERMISSION_DENIED,
@@ -492,7 +558,7 @@ class SynvelloRuntime:
             )
             raise PermissionError(path_check.reason)
 
-        allowed_tools = ["list_dir", "read_file", "search"]
+        allowed_tools = ["list_dir", "read_file", "search", "validate_syntax"]
         if mode == PermissionMode.READ_WRITE:
             if allow_write_file:
                 allowed_tools.append("write_file")
@@ -519,6 +585,7 @@ class SynvelloRuntime:
         )
         self._tasks[task.task_id] = task
         self._task_handles[task.task_id] = _RunningTaskHandle()
+        self._evict_old_terminal_tasks()
 
         await self._emit(
             RuntimeEvent(
@@ -554,6 +621,19 @@ class SynvelloRuntime:
         self._metrics["delegation_ms"].append(round(elapsed_ms, 3))
         return task
 
+    def _evict_old_terminal_tasks(self) -> None:
+        """Keep in-memory task table bounded by evicting oldest terminal tasks."""
+        if len(self._tasks) <= self._max_stored_tasks:
+            return
+        terminal = sorted(
+            (t for t in self._tasks.values() if t.state.is_terminal),
+            key=lambda t: t.updated_at,
+        )
+        excess = len(self._tasks) - self._max_stored_tasks
+        for t in terminal[:excess]:
+            self._tasks.pop(t.task_id, None)
+            self._task_handles.pop(t.task_id, None)
+
     async def approve_task(self, task_id: str, *, expected_revision: int | None = None) -> TaskRecord:
         task = self.get_task(task_id)
         handle = self._task_handles[task_id]
@@ -571,7 +651,7 @@ class SynvelloRuntime:
                     f"not {expected_revision}"
                 )
             if stale_reason is not None:
-                entry = AuditEntry(
+                entry = self.permissions.audit_event(
                     session_id=task.session_id,
                     task_id=task.task_id,
                     task_revision=task.revision,
@@ -581,8 +661,6 @@ class SynvelloRuntime:
                     allowed=False,
                     reason=stale_reason,
                 )
-                self.permissions._audit_log.append(entry)
-                self.persist_audit_entry(entry)
                 await self._emit(
                     RuntimeEvent(
                         type=EventType.PERMISSION_DENIED,
@@ -595,7 +673,7 @@ class SynvelloRuntime:
                 )
                 raise PermissionError(stale_reason)
 
-            entry = AuditEntry(
+            self.permissions.audit_event(
                 session_id=task.session_id,
                 task_id=task.task_id,
                 task_revision=task.revision,
@@ -605,8 +683,6 @@ class SynvelloRuntime:
                 allowed=True,
                 reason=f"Explicit approval granted for mode={task.permissions.mode.value}",
             )
-            self.permissions._audit_log.append(entry)
-            self.persist_audit_entry(entry)
             await self._enqueue_task(task)
         return task
 
@@ -859,7 +935,12 @@ class SynvelloRuntime:
         epoch = ctx.conversation_epoch if ctx else 0
 
         async with handle.lock:
-            if task.state in {TaskState.CANCELLING, TaskState.CANCELLED} or revision != task.revision:
+            if (
+                task.state in {TaskState.CANCELLING, TaskState.CANCELLED}
+                or task.state.is_terminal
+                or task.delivered_revision == revision
+                or revision != task.revision
+            ):
                 await self._emit(
                     RuntimeEvent(
                         type=EventType.TASK_STALE_REJECTED,
@@ -870,14 +951,15 @@ class SynvelloRuntime:
                         payload={
                             "current_revision": task.revision,
                             "current_state": task.state.value,
-                            "reason": "Stale revision or cancelled task result rejected",
+                            "reason": "Stale, duplicate, or cancelled task result rejected",
                         },
                     )
                 )
                 return False
 
+            safe_summary = self.permissions.sanitize_task_summary_for_foreground(result.summary)
             task.state = TaskState.COMPLETED
-            task.result_summary = result.summary
+            task.result_summary = safe_summary
             task.findings = result.findings
             task.delivered_revision = revision
             task.progress = "Completed"
@@ -886,10 +968,10 @@ class SynvelloRuntime:
             if self.memory is not None:
                 await self.memory.upsert_task(task)
 
-        # Deliver concise summary into InteractionEngine context immediately
+        # Deliver scrubbed & fenced concise summary into InteractionEngine context
         await self.engine.deliver_external_context(
             task.session_id,
-            result.summary,
+            safe_summary,
             task_id=task.task_id,
             task_revision=revision,
         )
@@ -904,7 +986,7 @@ class SynvelloRuntime:
                 task_id=task.task_id,
                 task_revision=revision,
                 payload={
-                    "summary": result.summary,
+                    "summary": safe_summary,
                     "tool_calls_executed": result.tool_calls_executed,
                     "tool_calls_denied": result.tool_calls_denied,
                     "prompt_injections_flagged": result.prompt_injections_flagged,
@@ -916,9 +998,9 @@ class SynvelloRuntime:
 
         # Natural surfacing: if user or assistant is mid-speech, queue until natural boundary
         if ctx is not None and (ctx.user_speaking or ctx.assistant_speaking):
-            ctx.pending_deliveries.append((task.task_id, revision, result.summary))
+            ctx.pending_deliveries.append((task.task_id, revision, safe_summary))
         else:
-            await self._emit_result_delivered(task.session_id, task.task_id, revision, result.summary)
+            await self._emit_result_delivered(task.session_id, task.task_id, revision, safe_summary)
         return True
 
     async def _flush_pending_deliveries(self, session_id: str) -> None:

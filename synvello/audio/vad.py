@@ -12,8 +12,8 @@ class EnergyVAD:
         self,
         sample_rate: int = 16000,
         energy_threshold: float = 0.015,
-        min_speech_ms: int = 120,
-        min_silence_ms: int = 450,
+        min_speech_ms: int = 80,
+        min_silence_ms: int = 350,
     ) -> None:
         self.sample_rate = sample_rate
         self.energy_threshold = energy_threshold

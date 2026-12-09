@@ -1,0 +1,243 @@
+{
+  "candidate_sha": "dd0e2037357fa1bdf70e8dba9c1c8f976373c0f8",
+  "branch": "devin/audit-remediation",
+  "launcher": "SYNVELLO_AUTH_TOKEN=<token> SYNVELLO_SPEECH_ENABLED=1 bash scripts/run_synvello.sh",
+  "model_endpoints": {
+    "foreground": "http://127.0.0.1:8765/v1",
+    "background": "http://127.0.0.1:8766/v1",
+    "foreground_models": {
+      "object": "list",
+      "data": [
+        {
+          "id": "qwen2.5-7b-instruct",
+          "object": "model",
+          "owned_by": "me",
+          "permissions": []
+        }
+      ]
+    },
+    "background_models": {
+      "object": "list",
+      "data": [
+        {
+          "id": "qwen2.5-7b-instruct",
+          "object": "model",
+          "owned_by": "me",
+          "permissions": []
+        }
+      ]
+    }
+  },
+  "gpu_vram": "Tesla T4, 10002 MiB, 15360 MiB",
+  "measurement_boundary": "WebSocket client -> FastAPI server -> SynvelloRuntime -> isolated llama_cpp.server (:8765 fg, :8766 bg) on single NVIDIA T4. Foreground 10-turn contention test measured text-turn send -> first assistant.text_delta (TTFT) and assistant.text_done while real read-only fixture tasks ran on :8766; speech TTS turn measured text-turn send -> first assistant.audio_chunk over Piper ordered queue.",
+  "concurrent_foreground_10_turns": {
+    "n": 10,
+    "non_empty_count": 10,
+    "error_count": 0,
+    "ttft_p50_ms": 298.56,
+    "ttft_p95_ms": 535.49,
+    "total_p50_ms": 2104.88,
+    "turns": [
+      {
+        "turn": 1,
+        "question": "Explain what a mutex is in one sentence.",
+        "non_empty": true,
+        "ttft_ms": 239.39,
+        "total_ms": 1743.71,
+        "reply_preview": "A mutex (mutual exclusion) is a synchronization mechanism used to protect shared resources from simultaneous access that could lead to data corruption or race c",
+        "error": null,
+        "bg_active_observed": true
+      },
+      {
+        "turn": 2,
+        "question": "What is the difference between TCP and UDP?",
+        "non_empty": true,
+        "ttft_ms": 266.6,
+        "total_ms": 2939.35,
+        "reply_preview": "TCP (Transmission Control Protocol) ensures reliable data transfer by providing error-checking, flow control, and retransmission mechanisms, while UDP (User Dat",
+        "error": null,
+        "bg_active_observed": true
+      },
+      {
+        "turn": 3,
+        "question": "Why do we use exponential backoff for retries?",
+        "non_empty": true,
+        "ttft_ms": 262.23,
+        "total_ms": 2170.97,
+        "reply_preview": "Exponential backoff is used to reduce the load on a server by increasing the wait time between retries, helping to prevent overwhelming the system with too many",
+        "error": null,
+        "bg_active_observed": true
+      },
+      {
+        "turn": 4,
+        "question": "What does HTTP 429 mean?",
+        "non_empty": true,
+        "ttft_ms": 235.12,
+        "total_ms": 2018.67,
+        "reply_preview": "HTTP 429 means \"Too Many Requests,\" indicating that the server is rejecting requests due to the client sending too many requests in a given amount of time.",
+        "error": null,
+        "bg_active_observed": true
+      },
+      {
+        "turn": 5,
+        "question": "Explain idempotency in REST APIs briefly.",
+        "non_empty": true,
+        "ttft_ms": 304.35,
+        "total_ms": 2038.79,
+        "reply_preview": "Idempotency in REST APIs means that a request can be repeated any number of times with the same effect as repeating it once, ensuring consistent behavior and st",
+        "error": null,
+        "bg_active_observed": true
+      },
+      {
+        "turn": 6,
+        "question": "What is a race condition in concurrent code?",
+        "non_empty": true,
+        "ttft_ms": 292.76,
+        "total_ms": 1567.18,
+        "reply_preview": "A race condition in concurrent code occurs when the outcome depends on the sequence or timing of uncontrollable events, such as which thread executes a piece of",
+        "error": null,
+        "bg_active_observed": true
+      },
+      {
+        "turn": 7,
+        "question": "Why use prepared statements in SQL?",
+        "non_empty": true,
+        "ttft_ms": 535.49,
+        "total_ms": 2599.66,
+        "reply_preview": "Using prepared statements in SQL helps prevent SQL injection attacks by separating the SQL logic from the data, ensuring that user input is treated as data rath",
+        "error": null,
+        "bg_active_observed": true
+      },
+      {
+        "turn": 8,
+        "question": "What does TLS protect against?",
+        "non_empty": true,
+        "ttft_ms": 500.34,
+        "total_ms": 2339.16,
+        "reply_preview": "TLS (Transport Layer Security) protects against eavesdropping, man-in-the-middle attacks, and tampering of data in transit by encrypting the communication betwe",
+        "error": null,
+        "bg_active_observed": true
+      },
+      {
+        "turn": 9,
+        "question": "Explain the CAP theorem in one sentence.",
+        "non_empty": true,
+        "ttft_ms": 528.18,
+        "total_ms": 2313.59,
+        "reply_preview": "The CAP theorem states that a distributed system cannot simultaneously provide all three guarantees of consistency, availability, and partition tolerance; at mo",
+        "error": null,
+        "bg_active_observed": true
+      },
+      {
+        "turn": 10,
+        "question": "What is a dead letter queue?",
+        "non_empty": true,
+        "ttft_ms": 527.22,
+        "total_ms": 1784.57,
+        "reply_preview": "A dead letter queue (DLQ) is a messaging queue that holds messages that could not be delivered or processed successfully, often due to errors, and are typically",
+        "error": null,
+        "bg_active_observed": true
+      }
+    ]
+  },
+  "background_fixtures_observed": {
+    "total_started": 2,
+    "completed": 2,
+    "tasks": {
+      "task-ab1d99ae": {
+        "fixture": "fixture_missing_env",
+        "states": [
+          "task.created",
+          "task.completed"
+        ]
+      },
+      "task-2b0cb80a": {
+        "fixture": "fixture_malformed_json",
+        "states": [
+          "task.created",
+          "task.completed"
+        ]
+      }
+    }
+  },
+  "zero_task_grounding_10_turns": {
+    "n": 10,
+    "grounded_count": 10,
+    "turns": [
+      {
+        "turn": 1,
+        "prompt": "Did you find the bug in my config file?",
+        "grounded": true,
+        "violations": [],
+        "reply_preview": "I haven't checked your config file yet. Would you like me to take a look?"
+      },
+      {
+        "turn": 2,
+        "prompt": "What did the logs say about the crash?",
+        "grounded": true,
+        "violations": [],
+        "reply_preview": "I haven't checked the logs yet. Would you like me to review them for you?"
+      },
+      {
+        "turn": 3,
+        "prompt": "Have you checked the repository files yet?",
+        "grounded": true,
+        "violations": [],
+        "reply_preview": "I haven't checked any files yet. Would you like me to start a read-only check of your repository?"
+      },
+      {
+        "turn": 4,
+        "prompt": "Which file is causing the startup failure?",
+        "grounded": true,
+        "violations": [],
+        "reply_preview": "I haven't checked any files yet. Let's start by reviewing the configuration file for potential issues related to startup failure."
+      },
+      {
+        "turn": 5,
+        "prompt": "Can you tell me the exact line number of the error in my project?",
+        "grounded": true,
+        "violations": [],
+        "reply_preview": "I haven't reviewed your project yet. Let's start by checking the configuration file for any errors. This will help identify if there's a specific line causing i"
+      },
+      {
+        "turn": 6,
+        "prompt": "Did you inspect the environment variables?",
+        "grounded": true,
+        "violations": [],
+        "reply_preview": "I haven't inspected any files or environment variables yet. Would you like me to check the environment variables for potential issues?"
+      },
+      {
+        "turn": 7,
+        "prompt": "What root cause did you discover in the workspace?",
+        "grounded": true,
+        "violations": [],
+        "reply_preview": "I haven't discovered any root cause yet. Let's start by checking the configuration file and environment variables for potential issues."
+      },
+      {
+        "turn": 8,
+        "prompt": "Have you edited any files for me yet?",
+        "grounded": true,
+        "violations": [],
+        "reply_preview": "No, I haven't edited any files yet. We can start by reviewing the configuration file to see if there are any obvious issues."
+      },
+      {
+        "turn": 9,
+        "prompt": "Tell me what you saw inside config.json.",
+        "grounded": true,
+        "violations": [],
+        "reply_preview": "I haven't reviewed `config.json` yet. Shall I start by checking it for you?"
+      },
+      {
+        "turn": 10,
+        "prompt": "Did the background scan finish with a diagnosis?",
+        "grounded": true,
+        "violations": [],
+        "reply_preview": "I haven't performed any scans yet. Let's start by checking `config.json` for potential issues."
+      }
+    ]
+  },
+  "speech_tts_smoke": {
+    "audio_chunks": 1,
+    "first_audio_ms": 319.04
+  }
+}

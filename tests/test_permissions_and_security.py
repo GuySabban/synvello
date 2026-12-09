@@ -151,10 +151,9 @@ async def test_search_skips_symlinks_outside_workspace(tmp_path: Path) -> None:
 
 
 def test_run_command_rejects_escape_args_and_eval_flags(tmp_path: Path) -> None:
-    """Allowlisted commands must still reject traversal, outside paths, and inline eval flags."""
+    """run_command is disabled by default; even when opted in, escape args and eval flags are rejected."""
     proj = tmp_path / "proj"
     proj.mkdir()
-    perms = PermissionEngine(proj)
     task = TaskRecord(
         session_id="s1",
         goal="Run checks",
@@ -167,10 +166,16 @@ def test_run_command_rejects_escape_args_and_eval_flags(tmp_path: Path) -> None:
         ),
     )
 
-    assert perms.authorize_tool_call(task, "run_command", {"command": "cat /etc/passwd"}).allowed is False
-    assert perms.authorize_tool_call(task, "run_command", {"command": "cat ../secret.txt"}).allowed is False
-    assert perms.authorize_tool_call(task, "run_command", {"command": "python3 -c 'print(1)'"}).allowed is False
-    assert perms.authorize_tool_call(task, "run_command", {"command": "ls -la"}).allowed is True
+    # Default engine disables run_command entirely
+    default_perms = PermissionEngine(proj)
+    assert default_perms.authorize_tool_call(task, "run_command", {"command": "ls -la"}).allowed is False
+
+    # Opt-in engine still rejects traversal, outside paths, and interpreter/eval flags
+    opt_in_perms = PermissionEngine(proj, allow_command_execution=True)
+    assert opt_in_perms.authorize_tool_call(task, "run_command", {"command": "cat /etc/passwd"}).allowed is False
+    assert opt_in_perms.authorize_tool_call(task, "run_command", {"command": "cat ../secret.txt"}).allowed is False
+    assert opt_in_perms.authorize_tool_call(task, "run_command", {"command": "python3 -c 'print(1)'"}).allowed is False
+    assert opt_in_perms.authorize_tool_call(task, "run_command", {"command": "ls -la"}).allowed is True
 
 
 @pytest.mark.asyncio
@@ -212,3 +217,116 @@ def test_foreground_system_prompt_enforces_strict_grounding() -> None:
     assert "strict grounding" in lower
     assert "never claim you inspected files" in lower
     assert "[task_context]" in lower
+
+
+def test_credential_file_access_denied_and_audited(tmp_path: Path) -> None:
+    """Sensitive credential/key files (id_rsa, .npmrc, *.pem, *.key) must be denied and audited, while .env.example is allowed."""
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / ".npmrc").write_text("//registry.npmjs.org/:_authToken=secret\n")
+    (proj / "id_rsa").write_text("-----BEGIN RSA PRIVATE KEY-----\n")
+    (proj / "tls.pem").write_text("-----BEGIN CERTIFICATE-----\n")
+    (proj / ".env.example").write_text("SECRET=changeme\n")
+
+    perms = PermissionEngine(tmp_path)
+    task = TaskRecord(
+        session_id="s-cred",
+        goal="check files",
+        workspace_path=str(proj),
+        permissions=TaskPermissions(workspace_root=str(proj), mode=PermissionMode.READ_ONLY),
+    )
+
+    for blocked in (".npmrc", "id_rsa", "tls.pem"):
+        dec = perms.authorize_tool_call(task, "read_file", {"path": blocked})
+        assert not dec.allowed
+        assert "sensitive" in dec.reason.lower()
+
+    allowed = perms.authorize_tool_call(task, "read_file", {"path": ".env.example"})
+    assert allowed.allowed
+
+    denied_audits = [e for e in perms.audit_log if e.action == "tool.denied" and e.session_id == "s-cred"]
+    assert len(denied_audits) >= 3
+
+
+def test_open_under_root_nofollow_rejects_replaced_parent_symlink(tmp_path: Path) -> None:
+    """_open_under_root_nofollow must reject a parent directory swapped to a symlink outside task_root."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("OUTSIDE_SECRET")
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    # Swap parent directory inside proj to a symlink pointing outside proj
+    (proj / "sub").symlink_to(outside)
+
+    raw, err = ScopedToolExecutor._read_file_bytes_safe(proj / "sub" / "secret.txt", root=proj)
+    assert raw is None
+    assert err is not None and "cannot open file safely" in err.lower()
+
+
+def test_inflight_write_aborts_on_cancel_or_readonly_downgrade(tmp_path: Path) -> None:
+    """An already-authorized _write_file must abort before committing if the task was cancelled or downgraded."""
+    from synvello.agents.tools import _ACTIVE_WRITE_TASKS, _WRITE_GUARD_LOCK
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    target = proj / "out.txt"
+
+    # Case 1: cancelled before _write_file commits
+    cancelled_task = TaskRecord(
+        session_id="s-w1",
+        goal="write",
+        workspace_path=str(proj),
+        state=TaskState.CANCELLED,
+        permissions=TaskPermissions(
+            workspace_root=str(proj),
+            mode=PermissionMode.READ_WRITE,
+            allow_write_file=True,
+        ),
+    )
+    with _WRITE_GUARD_LOCK:
+        _ACTIVE_WRITE_TASKS.setdefault(target, []).append(cancelled_task)
+    with pytest.raises(PermissionError, match="cancelled"):
+        ScopedToolExecutor._write_file(target, "SHOULD_NOT_LAND")
+    assert not target.exists()
+
+    # Case 2: downgraded to read_only before _write_file commits
+    downgraded_task = TaskRecord(
+        session_id="s-w2",
+        goal="write",
+        workspace_path=str(proj),
+        state=TaskState.RUNNING,
+        permissions=TaskPermissions(
+            workspace_root=str(proj),
+            mode=PermissionMode.READ_ONLY,
+            allow_write_file=False,
+        ),
+    )
+    with _WRITE_GUARD_LOCK:
+        _ACTIVE_WRITE_TASKS.setdefault(target, []).append(downgraded_task)
+    with pytest.raises(PermissionError, match="read_only"):
+        ScopedToolExecutor._write_file(target, "SHOULD_NOT_LAND")
+    assert not target.exists()
+
+
+def test_write_file_rejects_readonly_file_and_preserves_owner_exec_only(tmp_path: Path) -> None:
+    """_write_file must refuse to overwrite a read-only file and keep owner-only permissions (0600/0700) on edits."""
+    import os
+    import stat
+
+    ro = tmp_path / "readonly.txt"
+    ro.write_text("ORIGINAL")
+    os.chmod(ro, 0o444)
+    try:
+        with pytest.raises(PermissionError, match="read-only"):
+            ScopedToolExecutor._write_file(ro, "OVERWRITTEN")
+        assert ro.read_text() == "ORIGINAL"
+    finally:
+        os.chmod(ro, 0o644)
+
+    script = tmp_path / "run.sh"
+    script.write_text("#!/bin/sh\necho old\n")
+    os.chmod(script, 0o755)
+    ScopedToolExecutor._write_file(script, "#!/bin/sh\necho new\n")
+    assert script.read_text() == "#!/bin/sh\necho new\n"
+    assert stat.S_IMODE(os.stat(script).st_mode) == 0o700

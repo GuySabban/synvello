@@ -1,0 +1,39 @@
+Synvello
+Copyright 2026 Synvello Contributors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+========================================================================
+Third-Party Dependencies, Models, and Optional Components
+========================================================================
+
+Synvello's own source code is licensed under Apache-2.0. The default local
+prototype stack uses third-party libraries, model weights, and optional voice
+components that carry their own distinct licenses:
+
+1. Core Runtime Dependencies (Permissive)
+   - FastAPI, Starlette, Pydantic, Uvicorn, httpx, aiosqlite, websockets,
+     NumPy, SciPy, SoundFile: MIT / BSD licenses.
+   - faster-whisper (CTranslate2): MIT License.
+   - OpenAI Whisper (`small.en` weights): MIT License.
+   - llama-cpp-python / llama.cpp: MIT License.
+
+2. Local LLM Weights
+   - Qwen2.5-7B-Instruct (GGUF Q4_K_M): Apache-2.0 License.
+   - Note: Qwen2.5-3B-Instruct uses the non-permissive Qwen Research License
+     and is NOT used by Synvello.
+
+3. Optional TTS Component (GPL-3.0-or-later — NOT Apache-2.0)
+   - `piper-tts` (`OHF-Voice/piper1-gpl` / `piper-tts` PyPI package >= 1.3.x)
+     is licensed under the GNU General Public License v3.0 or later
+     (`GPL-3.0-or-later`).
+   - `piper-tts` is an OPTIONAL extra (`pip install -e ".[tts-piper]"` or
+     `pip install -e ".[speech]"`) and is NOT required to run Synvello's
+     Apache-2.0 core runtime, text interface, or STT pipeline.
+   - Individual Piper voice checkpoints carry their own dataset licenses
+     (for example, `en_US-lessac-medium` is derived from the Lessac dataset
+     and distributed with its own model card terms; LibriTTS / VCTK voices
+     carry CC-BY-4.0 or dataset-specific terms). Inspect each voice's
+     `MODEL_CARD` before redistribution.
+   - Permissive TTS alternatives under evaluation for future releases include
+     Kokoro-82M (Apache-2.0 weights) and Web Speech API browser synthesis.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -24,8 +25,7 @@ def _default_background_llm() -> LLMProviderConfig:
     bg_url = _env_nonempty(
         "SYNVELLO_BG_LLM_BASE_URL",
         "REASONING_API_BASE",
-        "SYNVELLO_LLM_BASE_URL",
-        default="http://127.0.0.1:8765/v1",
+        default="http://127.0.0.1:8766/v1",
     )
     if bg_url == fg_url:
         bg_key = _env_nonempty("REASONING_API_KEY", "SYNVELLO_LLM_API_KEY", default="local-no-key")
@@ -68,6 +68,20 @@ class SynvelloConfig:
     )
     host: str = field(default_factory=lambda: os.getenv("SYNVELLO_HOST", "127.0.0.1"))
     port: int = field(default_factory=lambda: int(os.getenv("SYNVELLO_PORT", "8080")))
+    auth_token: str = field(
+        default_factory=lambda: os.getenv("SYNVELLO_AUTH_TOKEN", "").strip()
+        or secrets.token_urlsafe(32)
+    )
+    allowed_origins: list[str] = field(
+        default_factory=lambda: [
+            o.strip()
+            for o in os.getenv("SYNVELLO_ALLOWED_ORIGINS", "").split(",")
+            if o.strip()
+        ]
+    )
+    allow_command_execution: bool = field(
+        default_factory=lambda: os.getenv("SYNVELLO_ALLOW_COMMAND_EXECUTION", "0") == "1"
+    )
 
     # Separate-process model server URLs (foreground and background logically independent)
     foreground_llm: LLMProviderConfig = field(
