@@ -9,6 +9,7 @@ import os
 import shlex
 import signal
 import stat
+import tempfile
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -337,30 +338,36 @@ class ScopedToolExecutor:
     def _write_file(target: Path | None, content: str) -> str:
         if target is None:
             return "Invalid target path."
-        # Never hold _WRITE_GUARD_LOCK across filesystem syscalls (so a slow/blocked open
-        # cannot stall the event loop). Use O_NOFOLLOW | O_NONBLOCK + fstat(S_ISREG) and
-        # re-check cancellation/downgrade both before open and immediately before os.write.
+        # Stage to a sibling 0600 temp file and atomically os.replace() only after
+        # re-checking cancellation/downgrade and verifying target is not a symlink/special file.
+        # This prevents empty files on abort, prevents interleaved concurrent writes,
+        # and never holds _WRITE_GUARD_LOCK across filesystem syscalls.
+        tmp_path: str | None = None
         try:
             ScopedToolExecutor._assert_write_still_allowed(target)
             target.parent.mkdir(parents=True, exist_ok=True)
-            flags = (
-                os.O_WRONLY
-                | os.O_CREAT
-                | getattr(os, "O_NOFOLLOW", 0)
-                | getattr(os, "O_NONBLOCK", 0)
-            )
-            fd = os.open(str(target), flags, 0o600)
             try:
-                st = os.fstat(fd)
-                if not stat.S_ISREG(st.st_mode):
-                    raise PermissionError("Refused to write to non-regular file.")
-                ScopedToolExecutor._assert_write_still_allowed(target)
-                os.ftruncate(fd, 0)
+                st = os.lstat(target)
+                if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                    raise PermissionError("Refused to write to symlink or non-regular file.")
+            except FileNotFoundError:
+                pass
+            fd, tmp_path = tempfile.mkstemp(prefix=".synvello-tmp-", dir=str(target.parent))
+            try:
+                os.fchmod(fd, 0o600)
                 os.write(fd, content.encode("utf-8"))
             finally:
                 os.close(fd)
+            ScopedToolExecutor._assert_write_still_allowed(target)
+            os.replace(tmp_path, str(target))
+            tmp_path = None
             return f"Wrote {len(content)} bytes to {target.name}."
         finally:
+            if tmp_path is not None:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
             with _WRITE_GUARD_LOCK:
                 active_list = _ACTIVE_WRITE_TASKS.get(target)
                 if active_list:
