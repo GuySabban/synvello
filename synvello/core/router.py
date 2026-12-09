@@ -35,7 +35,7 @@ _UNRELATED_CANCEL_RE = re.compile(
     r"\b(stop\s+talking|stop\s+thinking|stop\s+a\s+\w+\s+service|systemd|gym\s+membership|subscription|movie)\b"
 )
 _HOW_WHY_SHOULD_RE = re.compile(
-    r"^\s*(how\s+(would|do|can|is)|why\s+did|should\s+i|is\s+that|can\s+someone)\b"
+    r"^\s*(how\s+(would|do|can|is)|why\s+did|should\s+i|is\s+that|can\s+someone|what\s+(does|is|are))\b"
 )
 _PAST_NARRATIVE_RE = re.compile(r"^\s*(yesterday|earlier|last\s+\w+|i\s+had\s+to)\b")
 _NEGATED_DELEGATE_RE = re.compile(
@@ -53,11 +53,11 @@ _CANCEL_PHRASE_RE = re.compile(
     r"\b("
     r"cancel(\s+the|\s+that|\s+my|\s+this)?\s+(task|tusk|check|inspection|investigation|agent|job|one|first|second|logs?|config)?"
     r"|can\s+sell\s+(that|the)\s+task"
-    r"|abort(\s+the|\s+that)?\s*(task|check|investigation|one)?"
-    r"|halt(\s+the|\s+that)?\s*(task|investigation|check|agent)"
-    r"|stop\s+(looking|checking|investigating|the\s+task|that\s+task|the\s+investigation|the\s+agent)"
-    r"|kill\s+(it|the\s+task|that\s+task)"
-    r"|scrap\s+(that|it|the\s+task)"
+    r"|abort\s+(the|that|this|my)\s+(task|check|inspection|investigation|agent|job|one)"
+    r"|halt(\s+the|\s+that|\s+this|\s+my)?\s+(task|investigation|check|inspection|agent|job)"
+    r"|stop\s+(looking|checking|investigating|(the|that|this|my)\s+(task|check|inspection|investigation|agent|job))"
+    r"|kill\s+(it|(the|that|this|my)\s+(task|check|investigation|agent|job))"
+    r"|scrap\s+(that|it|(the|that|this|my)\s+(task|check|investigation))"
     r"|never\s*mind"
     r"|forget\s+it"
     r")\b"
@@ -104,23 +104,27 @@ _DELEGATE_RE = re.compile(
 
 
 def _select_target_task(lower: str, active_tasks: list[TaskRecord]) -> TaskRecord:
-    """Resolve explicit ordinal or topical references against active tasks."""
+    """Resolve explicit ordinal or topical references against active tasks.
+
+    Only inspects the target clause before any exclusion phrase ("keep", "but keep", "not the").
+    """
     if len(active_tasks) == 1:
         return active_tasks[0]
 
-    # Check ordinal references ("first", "second", "last")
-    if re.search(r"\b(first|1st)\b", lower):
-        return active_tasks[0]
-    if re.search(r"\b(second|2nd)\b", lower) and len(active_tasks) >= 2:
-        return active_tasks[1]
+    focus_clause = re.split(r"\b(?:but\s+)?keep\b|\bnot\s+the\b", lower, maxsplit=1)[0]
 
-    # Check explicit task ID mention
+    # Check explicit task ID mention in target clause
     for task in active_tasks:
-        if task.task_id.lower() in lower:
+        if task.task_id.lower() in focus_clause:
             return task
 
-    # Score keyword overlap between the clause before "keep" and each task's goal/workspace
-    focus_clause = lower.split("keep", 1)[0]
+    # Check ordinal references ("first", "second") in target clause ONLY
+    if re.search(r"\b(first|1st)\b", focus_clause):
+        return active_tasks[0]
+    if re.search(r"\b(second|2nd)\b", focus_clause) and len(active_tasks) >= 2:
+        return active_tasks[1]
+
+    # Score keyword overlap between the target clause and each task's goal/workspace
     best_task = active_tasks[-1]
     best_score = 0
     focus_words = set(re.findall(r"[a-z0-9_]{3,}", focus_clause)) - {
