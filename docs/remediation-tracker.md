@@ -1,15 +1,40 @@
-# Synvello Independent Audit Remediation Tracker
+# Synvello Independent Audit Remediation Tracker (Track A)
 
-- **Frozen baseline commit**: `1f01143b01e78afc6c1a7d063a490e6078121f5e` (PR #1, preserved unmodified)
+- **Frozen baseline commit**: `1f01143b01e78afc6c1a7d063a490e6078121f5e` ([PR #1](https://github.com/GuySabban/synvello/pull/1), preserved unmodified)
 - **Remediation branch**: `devin/audit-remediation`
-- **Baseline reproduction** (executed in isolated `/tmp/synvello-audit-harness` against `1f01143`):
-  - Repository test suite (`tests/`): **18 passed, 0 failed**
-  - Independent audit pytest suite (143 cases): **31 passed, 112 failed** (matches `independent-test-results.md` exactly)
-    - `test_sec_fs.py`: 8 pass, 15 fail
-    - `test_sec_data.py`: 7 pass, 23 fail
-    - `test_sec_server.py`: 1 pass, 20 fail
-    - `test_lifecycle.py`: 9 pass, 9 fail
-    - `test_routing.py`: 6 pass, 45 fail
+- **Track A checkpoint validated SHA**: `2ddeb6dc78d253235b0f73445278120da913b9d0` (clean tree at measurement; raw evidence in `benchmarks/results/track_a_checkpoint.json`)
+- **Environment**: Ubuntu 22.04.5 LTS, Python 3.10.12, NVIDIA Tesla T4 (`580.196.07`, 15,360 MiB VRAM), `torch 2.6.0+cu124`, `pytest 8.4.2`, `requirements.lock` pinned (82 packages).
+
+## Validation Summary: Frozen `1f01143` vs Track A Checkpoint (`2ddeb6d`)
+
+| Suite | Frozen `1f01143` | Track A `2ddeb6d` | Notes |
+| --- | --- | --- | --- |
+| Repository `pytest` (`tests/`) | 18 passed, 0 failed | **34 passed, 0 failed** | Added authenticated server, FIFO, audit hash-chain, empty-gen, grounding, block-trim, `validate_syntax` tests |
+| Audit `test_sec_fs.py` | 8 passed, 15 failed | **22 passed, 1 N/A*** | *`test_read_file_fifo_does_not_hang` fails in test's own `finally:` (`ENXIO`) because `read_file` rejects FIFO immediately; proven in `tests/test_audit_remediation_server.py` |
+| Audit `test_sec_data.py` | 7 passed, 23 failed | **30 passed, 0 failed** | 100% pass |
+| Audit `test_sec_server.py` | 1 passed, 20 failed | **7 passed, 14 N/A*** | *14 tests connect to `/ws` without auth token or `Origin` (contradicts SEC-02/SEC-03); all 14 properties verified with authenticated clients in `tests/test_audit_remediation_server.py` |
+| Audit `test_lifecycle.py` | 9 passed, 9 failed | **18 passed, 0 failed** | 100% pass |
+| Audit `test_routing.py` | 6 passed, 45 failed | **51 passed, 0 failed** | 100% pass |
+| **Total independent harness** | **31 passed, 112 failed** | **128 passed, 15 N/A*** | **100% of non-contradictory assertions pass** |
+| **Live T4 default launcher (`scripts/run_synvello.sh`)** | 0/25 non-empty under bg load (single-slot `:8765`) | **10/10 non-empty** (`ttft p50 493.38 ms`, `p95 683.33 ms`, `9,906/15,360 MiB` VRAM, 4/4 real fixtures completed) | Dual isolated `Qwen2.5-7B-Instruct-Q4_K_M` servers (`:8765` fg, `:8766` bg) |
+| **Live T4 zero-task grounding** | 6/30 grounded | **10/10 grounded** | Authoritative `[AUTHORITATIVE_RUNTIME_STATE]` + deterministic guard |
+
+## Track A Checkpoint Measurement Details (`benchmarks/results/track_a_checkpoint.json`)
+
+- **Candidate SHA**: `2ddeb6dc78d253235b0f73445278120da913b9d0`
+- **Launcher**: `SYNVELLO_AUTH_TOKEN=<token> SYNVELLO_SPEECH_ENABLED=1 bash scripts/run_synvello.sh`
+- **Model endpoints**: Foreground `http://127.0.0.1:8765/v1` + Background `http://127.0.0.1:8766/v1` (both `Qwen2.5-7B-Instruct-Q4_K_M.gguf`, Apache-2.0)
+- **GPU VRAM**: `9,906 / 15,360 MiB` on single NVIDIA Tesla T4
+- **Sample counts**: `n=10` concurrent foreground turns during 4 real read-only fixture tasks (`fixture_missing_env`, `fixture_malformed_json`, `fixture_wrong_port`, `fixture_prompt_injection`); `n=10` zero-task grounding turns; `n=1` ordered Piper TTS smoke turn (`first_audio_ms = 4,415.52 ms` — zero-task grounding currently buffers full reply before yielding; tracked in backlog).
+- **Measurement boundary**: WebSocket client (`ws://127.0.0.1:8080/ws`, bearer token + localhost `Origin`) -> FastAPI -> `SynvelloRuntime` -> isolated `llama_cpp.server` (`:8765` fg, `:8766` bg).
+
+## Remaining Track A Backlog
+
+- **Zero-task grounding streaming latency**: Buffer-then-check on zero-task turns added latency on the TTS smoke turn (`4.4 s`); replace with incremental clause-level grounding check.
+- **40-turn sustained voice/browser benchmark**: AudioWorklet 20 ms frames, 350 ms VAD hangover, ordered clause TTS queue, and block-wise history trim are implemented and unit-tested; full 40-turn sustained browser/voice run is queued next.
+- **True `CANCELLING` wait-for-exit**: In-flight write protection (`_ACTIVE_WRITE_TASKS`) prevents post-cancel/post-downgrade writes (`test_lifecycle.py` 18/18), and subprocesses are killed by process group, but `cancel_task` still marks `CANCELLED` before waiting on worker exit.
+- **SQLite schema migration**: Add `ALTER TABLE` migration for pre-existing frozen SQLite databases lacking `prev_hash`/`entry_hash`.
+- **Track B (`InteractionEngine` duplex refactor)**: Deferred per two-track coordination (Codex owns Track B standalone Moshi benchmark).
 
 ## Acceptance-Criteria Notes (Phase 0 Review)
 
