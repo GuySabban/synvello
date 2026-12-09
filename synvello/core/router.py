@@ -25,9 +25,9 @@ class RoutingDecision:
     reason: str = ""
 
 
-# Negated cancellation ("don't cancel", "never abort", "keep going", "wait, no, don't cancel")
+# Negated cancellation ("don't cancel", "never abort", "don't scrap", "keep going")
 _NEGATED_CANCEL_RE = re.compile(
-    r"\b(don'?t|do\s+not|dont|never|not|keep\s+going)\b.{0,24}\b(cancel|abort|stop|halt|kill)\b"
+    r"\b(don'?t|do\s+not|dont|never|not|keep\s+going)\b.{0,24}\b(cancel|abort|stop|halt|kill|scrap)\b"
 )
 # Conditional / hypothetical / question / unrelated-domain guards
 _CONDITIONAL_CANCEL_RE = re.compile(r"\bif\b.{0,40}\bthen\b.{0,20}\b(cancel|stop|abort)\b")
@@ -37,10 +37,10 @@ _UNRELATED_CANCEL_RE = re.compile(
 _HOW_WHY_SHOULD_RE = re.compile(
     r"^\s*(how\s+(would|do|can|is)|why\s+did|should\s+i|is\s+that|can\s+someone)\b"
 )
-# Pure single-sentence definitional questions (e.g. "What does abort mean?") must not cancel/delegate,
-# while multi-sentence prompts ("What is causing this error? Please check the logs.") still delegate.
+# Pure single-sentence definitional questions (e.g. "What does abort mean?", "What is the right way to check app.log?")
+# must not cancel/delegate, while multi-sentence prompts ("What is causing this error? Please check the logs.") still delegate.
 _DEFINITIONAL_QUESTION_RE = re.compile(
-    r"^\s*what\s+(does|is|are)\b[^.!?]*\?\s*$"
+    r"^\s*what\s+(does|is|are)\b[^?!]*\?\s*$"
 )
 _PAST_NARRATIVE_RE = re.compile(r"^\s*(yesterday|earlier|last\s+\w+|i\s+had\s+to)\b")
 _NEGATED_DELEGATE_RE = re.compile(
@@ -123,11 +123,15 @@ def _select_target_task(lower: str, active_tasks: list[TaskRecord]) -> TaskRecor
         if task.task_id.lower() in focus_clause:
             return task
 
-    # Check ordinal references ("first", "second") in target clause ONLY
+    # Check ordinal references ("first", "second", "third", "last") in target clause ONLY
     if re.search(r"\b(first|1st)\b", focus_clause):
         return active_tasks[0]
     if re.search(r"\b(second|2nd)\b", focus_clause) and len(active_tasks) >= 2:
         return active_tasks[1]
+    if re.search(r"\b(third|3rd)\b", focus_clause) and len(active_tasks) >= 3:
+        return active_tasks[2]
+    if re.search(r"\blast\b", focus_clause):
+        return active_tasks[-1]
 
     # Score keyword overlap between the target clause and each task's goal/workspace
     best_task = active_tasks[-1]
