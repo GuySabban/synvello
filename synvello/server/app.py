@@ -121,12 +121,12 @@ def _extract_http_token(request: Request) -> str | None:
     header_tok = request.headers.get("x-synvello-token")
     if header_tok:
         return header_tok.strip()
-    cookie_tok = request.cookies.get(AUTH_COOKIE_NAME)
-    if cookie_tok:
-        return cookie_tok.strip()
     query_tok = request.query_params.get("token")
     if query_tok:
         return query_tok.strip()
+    cookie_tok = request.cookies.get(AUTH_COOKIE_NAME)
+    if cookie_tok:
+        return cookie_tok.strip()
     return None
 
 
@@ -137,12 +137,12 @@ def _extract_ws_token(ws: WebSocket) -> str | None:
     header_tok = ws.headers.get("x-synvello-token")
     if header_tok:
         return header_tok.strip()
-    cookie_tok = ws.cookies.get(AUTH_COOKIE_NAME)
-    if cookie_tok:
-        return cookie_tok.strip()
     query_tok = ws.query_params.get("token")
     if query_tok:
         return query_tok.strip()
+    cookie_tok = ws.cookies.get(AUTH_COOKIE_NAME)
+    if cookie_tok:
+        return cookie_tok.strip()
     return None
 
 
@@ -728,9 +728,22 @@ def _list_fixtures(root: Path) -> list[dict[str, str]]:
 def main() -> None:
     cfg = SynvelloConfig()
     print(f"[synvello] Listening on http://{cfg.host}:{cfg.port}/")
-    print(
-        "[synvello] Auth enabled (set SYNVELLO_AUTH_TOKEN or pass ?token=<token> on initial load; token omitted from logs)."
-    )
+    if os.getenv("SYNVELLO_AUTH_TOKEN"):
+        print(
+            "[synvello] Auth enabled using SYNVELLO_AUTH_TOKEN (pass ?token=<token> on initial browser load; token omitted from logs)."
+        )
+    else:
+        token_file = Path(cfg.db_path).resolve().parent / ".auth_token"
+        token_file.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(token_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, (cfg.auth_token + "\n").encode("utf-8"))
+        finally:
+            os.close(fd)
+        print(
+            f"[synvello] Auth enabled with generated token saved to {token_file} (0600); "
+            f"open http://{cfg.host}:{cfg.port}/?token=$(cat {token_file})"
+        )
     uvicorn.run(
         create_app(cfg),
         host=cfg.host,
