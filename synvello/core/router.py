@@ -26,8 +26,9 @@ class RoutingDecision:
 
 
 # Negated cancellation ("don't cancel", "never abort", "don't scrap", "keep going")
+# Bounded to the same sentence so "Don't wait. Scrap that task." still cancels.
 _NEGATED_CANCEL_RE = re.compile(
-    r"\b(don'?t|do\s+not|dont|never|not|keep\s+going)\b.{0,24}\b(cancel|abort|stop|halt|kill|scrap)\b"
+    r"\b(don'?t|do\s+not|dont|never|not|keep\s+going)\b[^.!?]{0,24}\b(cancel|abort|stop|halt|kill|scrap)\b"
 )
 # Conditional / hypothetical / question / unrelated-domain guards
 _CONDITIONAL_CANCEL_RE = re.compile(r"\bif\b.{0,40}\bthen\b.{0,20}\b(cancel|stop|abort)\b")
@@ -38,9 +39,9 @@ _HOW_WHY_SHOULD_RE = re.compile(
     r"^\s*(how\s+(would|do|can|is)|why\s+did|should\s+i|is\s+that|can\s+someone)\b"
 )
 # Pure single-sentence definitional questions (e.g. "What does abort mean?", "What is the right way to check app.log?")
-# must not cancel/delegate, while multi-sentence prompts ("What is causing this error? Please check the logs.") still delegate.
+# must not cancel/delegate, while multi-sentence prompts ("What is failing is unclear. Can you check the logs?") still delegate.
 _DEFINITIONAL_QUESTION_RE = re.compile(
-    r"^\s*what\s+(does|is|are)\b[^?!]*\?\s*$"
+    r"^\s*what\s+(does|is|are)\b(?:\.(?!\s)|[^.?!])*\?\s*$"
 )
 _PAST_NARRATIVE_RE = re.compile(r"^\s*(yesterday|earlier|last\s+\w+|i\s+had\s+to)\b")
 _NEGATED_DELEGATE_RE = re.compile(
