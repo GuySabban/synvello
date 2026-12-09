@@ -25,10 +25,10 @@ class RoutingDecision:
     reason: str = ""
 
 
-# Negated cancellation ("don't cancel", "never abort", "don't scrap", "keep going")
+# Negated cancellation ("don't cancel", "never abort", "don't scrap", "don't let app.py cancel")
 # Bounded to the same sentence so "Don't wait. Scrap that task." still cancels.
 _NEGATED_CANCEL_RE = re.compile(
-    r"\b(don'?t|do\s+not|dont|never|not|keep\s+going)\b[^.!?]{0,24}\b(cancel|abort|stop|halt|kill|scrap)\b"
+    r"\b(don'?t|do\s+not|dont|never|not|keep\s+going)\b(?:\.(?!\s)|[^.!?]){0,24}\b(cancel|abort|stop|halt|kill|scrap)\b"
 )
 # Conditional / hypothetical / question / unrelated-domain guards
 _CONDITIONAL_CANCEL_RE = re.compile(r"\bif\b.{0,40}\bthen\b.{0,20}\b(cancel|stop|abort)\b")
