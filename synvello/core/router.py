@@ -35,7 +35,12 @@ _UNRELATED_CANCEL_RE = re.compile(
     r"\b(stop\s+talking|stop\s+thinking|stop\s+a\s+\w+\s+service|systemd|gym\s+membership|subscription|movie)\b"
 )
 _HOW_WHY_SHOULD_RE = re.compile(
-    r"^\s*(how\s+(would|do|can|is)|why\s+did|should\s+i|is\s+that|can\s+someone|what\s+(does|is|are))\b"
+    r"^\s*(how\s+(would|do|can|is)|why\s+did|should\s+i|is\s+that|can\s+someone)\b"
+)
+# Pure single-sentence definitional questions (e.g. "What does abort mean?") must not cancel/delegate,
+# while multi-sentence prompts ("What is causing this error? Please check the logs.") still delegate.
+_DEFINITIONAL_QUESTION_RE = re.compile(
+    r"^\s*what\s+(does|is|are)\b[^.!?]*\?\s*$"
 )
 _PAST_NARRATIVE_RE = re.compile(r"^\s*(yesterday|earlier|last\s+\w+|i\s+had\s+to)\b")
 _NEGATED_DELEGATE_RE = re.compile(
@@ -47,17 +52,17 @@ _UNRELATED_DELEGATE_RE = re.compile(
 
 # Positive intent patterns
 _EXPLICIT_SHORT_CANCEL_RE = re.compile(
-    r"^\s*(cancel|stop|abort|halt|kill\s+it|scrap\s+that|never\s*mind|forget\s+it|never\s*mind,?\s*forget\s+it)[.!?]?\s*$"
+    r"^\s*(?:please\s+)?(cancel|stop|abort|halt|kill\s+it|scrap\s+that|never\s*mind|forget\s+it|never\s*mind,?\s*forget\s+it)(?:\s+now)?[.!?]?\s*$"
 )
 _CANCEL_PHRASE_RE = re.compile(
     r"\b("
     r"cancel(\s+the|\s+that|\s+my|\s+this)?\s+(task|tusk|check|inspection|investigation|agent|job|one|first|second|logs?|config)?"
     r"|can\s+sell\s+(that|the)\s+task"
-    r"|abort\s+(the|that|this|my)\s+(task|check|inspection|investigation|agent|job|one)"
-    r"|halt(\s+the|\s+that|\s+this|\s+my)?\s+(task|investigation|check|inspection|agent|job)"
-    r"|stop\s+(looking|checking|investigating|(the|that|this|my)\s+(task|check|inspection|investigation|agent|job))"
-    r"|kill\s+(it|(the|that|this|my)\s+(task|check|investigation|agent|job))"
-    r"|scrap\s+(that|it|(the|that|this|my)\s+(task|check|investigation))"
+    r"|abort\s+(the|that|this|my)\s+((first|second|third|last|current|active|background)\s+)?(task|check|inspection|investigation|agent|job|one)"
+    r"|halt(\s+the|\s+that|\s+this|\s+my)?\s+((first|second|third|last|current|active|background)\s+)?(task|investigation|check|inspection|agent|job)"
+    r"|stop\s+(looking|checking|investigating|(the|that|this|my)\s+((first|second|third|last|current|active|background)\s+)?(task|check|inspection|investigation|agent|job))"
+    r"|kill\s+(it|(the|that|this|my)\s+((first|second|third|last|current|active|background)\s+)?(task|check|investigation|agent|job))"
+    r"|scrap\s+(that|it|(the|that|this|my)\s+((first|second|third|last|current|active|background)\s+)?(task|check|investigation))"
     r"|never\s*mind"
     r"|forget\s+it"
     r")\b"
@@ -197,6 +202,7 @@ def classify_intent(
             and not _CONDITIONAL_CANCEL_RE.search(lower)
             and not _UNRELATED_CANCEL_RE.search(lower)
             and not _HOW_WHY_SHOULD_RE.search(lower)
+            and not _DEFINITIONAL_QUESTION_RE.match(lower)
             and (_EXPLICIT_SHORT_CANCEL_RE.match(lower) or _CANCEL_PHRASE_RE.search(lower))
         ):
             target = _select_target_task(lower, active_tasks)
@@ -210,6 +216,7 @@ def classify_intent(
         if (
             not _READONLY_FALSE_POS_RE.search(lower)
             and not _HOW_WHY_SHOULD_RE.search(lower)
+            and not _DEFINITIONAL_QUESTION_RE.match(lower)
             and _READONLY_RE.search(lower)
         ):
             target = _select_target_task(lower, active_tasks)
@@ -229,6 +236,7 @@ def classify_intent(
         and not _UNRELATED_DELEGATE_RE.search(lower)
         and not _PAST_NARRATIVE_RE.search(lower)
         and not _HOW_WHY_SHOULD_RE.search(lower)
+        and not _DEFINITIONAL_QUESTION_RE.match(lower)
         and _DELEGATE_RE.search(lower)
     ):
         ws = resolve_explicit_workspace(workspace_root, clean, workspace_hint=workspace_hint)
