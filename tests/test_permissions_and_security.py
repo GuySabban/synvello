@@ -217,3 +217,93 @@ def test_foreground_system_prompt_enforces_strict_grounding() -> None:
     assert "strict grounding" in lower
     assert "never claim you inspected files" in lower
     assert "[task_context]" in lower
+
+
+def test_credential_file_access_denied_and_audited(tmp_path: Path) -> None:
+    """Sensitive credential/key files (id_rsa, .npmrc, *.pem, *.key) must be denied and audited, while .env.example is allowed."""
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / ".npmrc").write_text("//registry.npmjs.org/:_authToken=secret\n")
+    (proj / "id_rsa").write_text("-----BEGIN RSA PRIVATE KEY-----\n")
+    (proj / "tls.pem").write_text("-----BEGIN CERTIFICATE-----\n")
+    (proj / ".env.example").write_text("SECRET=changeme\n")
+
+    perms = PermissionEngine(tmp_path)
+    task = TaskRecord(
+        session_id="s-cred",
+        goal="check files",
+        workspace_path=str(proj),
+        permissions=TaskPermissions(workspace_root=str(proj), mode=PermissionMode.READ_ONLY),
+    )
+
+    for blocked in (".npmrc", "id_rsa", "tls.pem"):
+        dec = perms.authorize_tool_call(task, "read_file", {"path": blocked})
+        assert not dec.allowed
+        assert "sensitive" in dec.reason.lower()
+
+    allowed = perms.authorize_tool_call(task, "read_file", {"path": ".env.example"})
+    assert allowed.allowed
+
+    denied_audits = [e for e in perms.audit_log if e.action == "tool.denied" and e.session_id == "s-cred"]
+    assert len(denied_audits) >= 3
+
+
+def test_open_under_root_nofollow_rejects_replaced_parent_symlink(tmp_path: Path) -> None:
+    """_open_under_root_nofollow must reject a parent directory swapped to a symlink outside task_root."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("OUTSIDE_SECRET")
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    # Swap parent directory inside proj to a symlink pointing outside proj
+    (proj / "sub").symlink_to(outside)
+
+    raw, err = ScopedToolExecutor._read_file_bytes_safe(proj / "sub" / "secret.txt", root=proj)
+    assert raw is None
+    assert err is not None and "cannot open file safely" in err.lower()
+
+
+def test_inflight_write_aborts_on_cancel_or_readonly_downgrade(tmp_path: Path) -> None:
+    """An already-authorized _write_file must abort before committing if the task was cancelled or downgraded."""
+    from synvello.agents.tools import _ACTIVE_WRITE_TASKS, _WRITE_GUARD_LOCK
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    target = proj / "out.txt"
+
+    # Case 1: cancelled before _write_file commits
+    cancelled_task = TaskRecord(
+        session_id="s-w1",
+        goal="write",
+        workspace_path=str(proj),
+        state=TaskState.CANCELLED,
+        permissions=TaskPermissions(
+            workspace_root=str(proj),
+            mode=PermissionMode.READ_WRITE,
+            allow_write_file=True,
+        ),
+    )
+    with _WRITE_GUARD_LOCK:
+        _ACTIVE_WRITE_TASKS.setdefault(target, []).append(cancelled_task)
+    with pytest.raises(PermissionError, match="cancelled"):
+        ScopedToolExecutor._write_file(target, "SHOULD_NOT_LAND")
+    assert not target.exists()
+
+    # Case 2: downgraded to read_only before _write_file commits
+    downgraded_task = TaskRecord(
+        session_id="s-w2",
+        goal="write",
+        workspace_path=str(proj),
+        state=TaskState.RUNNING,
+        permissions=TaskPermissions(
+            workspace_root=str(proj),
+            mode=PermissionMode.READ_ONLY,
+            allow_write_file=False,
+        ),
+    )
+    with _WRITE_GUARD_LOCK:
+        _ACTIVE_WRITE_TASKS.setdefault(target, []).append(downgraded_task)
+    with pytest.raises(PermissionError, match="read_only"):
+        ScopedToolExecutor._write_file(target, "SHOULD_NOT_LAND")
+    assert not target.exists()

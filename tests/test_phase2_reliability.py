@@ -132,3 +132,37 @@ async def test_validate_syntax_detects_trailing_comma_and_valid_files(tmp_path: 
 
     r_py = await tools.execute(task, "validate_syntax", {"path": "bad.py"})
     assert r_py.allowed and "INVALID PYTHON" in r_py.output
+
+
+def test_router_abort_ordinals_and_multisentence_question_delegation(tmp_path: Path) -> None:
+    """Router must honor 'Abort the first task' / 'Please abort.', ignore 'What does abort mean?', and delegate multi-sentence question+command."""
+    from synvello.core.router import classify_intent
+
+    proj = tmp_path / "fixture_app"
+    proj.mkdir()
+    (proj / "app.log").write_text("ERROR boom\n")
+
+    t1 = TaskRecord(
+        session_id="s1",
+        goal="check config",
+        workspace_path=str(proj),
+        permissions=TaskPermissions(workspace_root=str(proj), mode=PermissionMode.READ_ONLY),
+    )
+    t2 = TaskRecord(
+        session_id="s1",
+        goal="check logs",
+        workspace_path=str(proj),
+        permissions=TaskPermissions(workspace_root=str(proj), mode=PermissionMode.READ_ONLY),
+    )
+
+    d1 = classify_intent("Abort the first task", [t1, t2], tmp_path)
+    assert d1.intent == "cancel" and d1.target_task_id == t1.task_id
+
+    d2 = classify_intent("Please abort.", [t1], tmp_path)
+    assert d2.intent == "cancel" and d2.target_task_id == t1.task_id
+
+    d3 = classify_intent("What does abort mean?", [t1], tmp_path)
+    assert d3.intent == "none"
+
+    d4 = classify_intent("What is causing this error? Please check the logs.", [], tmp_path)
+    assert d4.intent == "delegate"
